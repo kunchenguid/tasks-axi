@@ -394,7 +394,7 @@ describe("markdown grammar", () => {
       expect(buildProse(task)).toBe("SHIP a thing");
     });
 
-    it("renders a done task with the link-derived closure verb", () => {
+    it("does not treat a pull request link as evidence of a merge", () => {
       const task: Task = {
         id: "x-q1",
         title: "shipped it https://github.com/o/r/pull/9",
@@ -404,8 +404,21 @@ describe("markdown grammar", () => {
         closed: "2026-07-01",
       };
       expect(renderTaskLines(task)).toEqual([
-        "- [x] x-q1 - shipped it https://github.com/o/r/pull/9 (merged 2026-07-01)",
+        "- [x] x-q1 - shipped it https://github.com/o/r/pull/9 (done 2026-07-01)",
       ]);
+    });
+
+    it("keeps explicit merge stamps distinct from ordinary closures on render", () => {
+      const src = [
+        "## Done",
+        "- [x] landed - release (merged 2026-07-01)",
+        "- [x] replaced - see https://github.com/o/r/pull/9 (done 2026-07-02)",
+        "- [x] findings - data/x/report.md (reported 2026-07-03)",
+        "",
+      ].join("\n");
+      const doc = parseBacklog(src);
+      markAllDirty(doc);
+      expect(renderBacklog(doc)).toBe(src);
     });
 
     it("renders the body as indented continuation lines", () => {
