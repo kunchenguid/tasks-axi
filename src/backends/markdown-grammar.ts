@@ -118,7 +118,7 @@ const TAIL_KIND = /\s*\(kind:\s*([^)]+)\)\s*$/;
 const TAIL_PRIORITY = /\s*\(priority:\s*([0-4])\)\s*$/;
 const TAIL_SINCE = new RegExp(`\\s*\\(since\\s+(${DATE})\\)\\s*$`);
 const TAIL_CLOSED = new RegExp(
-  `\\s*\\((?:merged|reported|done|closed)\\s+(${DATE})\\)\\s*$`,
+  `\\s*\\((merged|reported|done|closed)\\s+(${DATE})\\)\\s*$`,
 );
 const TAIL_HOLD = /\s*\(hold:\s*([^()]+)\)\s*$/;
 const TAIL_HOLD_KIND = new RegExp(
@@ -179,6 +179,7 @@ export interface ExtractedTags {
   deps: Dep[];
   created?: string;
   closed?: string;
+  merged?: boolean;
   priority?: number;
   hold?: Hold;
   links: TaskLink[];
@@ -196,6 +197,7 @@ export function extractTags(rest: string): ExtractedTags {
   let kindTag: string | undefined;
   let created: string | undefined;
   let closed: string | undefined;
+  let merged = false;
   let priority: number | undefined;
   let holdReason: string | undefined;
   let holdKind: HoldKind | undefined;
@@ -245,7 +247,10 @@ export function extractTags(rest: string): ExtractedTags {
     }
     m = title.match(TAIL_CLOSED);
     if (m) {
-      if (closed === undefined) closed = m[1];
+      if (closed === undefined) {
+        merged = m[1] === "merged";
+        closed = m[2];
+      }
       title = title.slice(0, m.index);
       stripping = true;
       continue;
@@ -285,7 +290,18 @@ export function extractTags(rest: string): ExtractedTags {
         }
       : undefined;
 
-  return { title, kind, repo, deps, created, closed, priority, hold, links };
+  return {
+    title,
+    kind,
+    repo,
+    deps,
+    created,
+    closed,
+    merged,
+    priority,
+    hold,
+    links,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -293,7 +309,8 @@ export function extractTags(rest: string): ExtractedTags {
 // ---------------------------------------------------------------------------
 
 function closureVerb(task: Task): string {
-  if (task.links.some((l) => l.kind === "pr")) return "merged";
+  // A PR link alone says nothing about whether it landed. Only preserve an explicit stamp.
+  if (task.meta?.markdownMerged === true) return "merged";
   if (task.links.some((l) => l.kind === "report")) return "reported";
   return "done";
 }
@@ -478,6 +495,7 @@ function buildTask(
   if (body !== undefined) task.body = body;
   if (tags.created) task.created = tags.created;
   if (tags.closed) task.closed = tags.closed;
+  if (state === "done" && tags.merged) task.meta = { markdownMerged: true };
   if (tags.priority !== undefined) task.priority = tags.priority;
   if (tags.hold) task.hold = tags.hold;
   return task;

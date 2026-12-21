@@ -213,7 +213,7 @@ It gently formalizes the inline tags a backlog already uses as the canonical fie
 
 - `(repo: X)` - the repo a task belongs to
 - `blocked-by: <id>` or `blocked-by: <id> - <reason>` - a dependency edge, optionally with preserved free-text rationale (also `parent:` / `discovered-from:`)
-- `(since <date>)` - when a task started; `(merged <date>)` / `(reported <date>)` when it closed
+- `(since <date>)` marks the start. `(done <date>)` or `(reported <date>)` marks completion. `done --pr` records the link without assuming a merge. Existing `(merged <date>)` stamps are preserved.
 - `(kind: X)` - task kind, when not already implied by a leading `SHIP` / `SCOUT` / `DOCS-ONLY` / `PERSISTENT SECONDMATE` word
 - `(priority: 0-4)` - optional priority, also accepted through `add` / `update --priority`
 - `(hold: <reason>)`, `(hold-kind: captain|external|load|parked|future)`, `(hold-until: YYYY-MM-DD)` - structured dispatch holds written by `hold`

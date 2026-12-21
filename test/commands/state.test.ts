@@ -119,7 +119,7 @@ describe("state commands", () => {
         );
         const read = b.read();
         expect(read).toContain("https://github.com/o/r/pull/9");
-        expect(read).toContain("(merged 2026-07-01)");
+        expect(read).toContain("(done 2026-07-01)");
       } finally {
         b.cleanup();
       }
@@ -144,7 +144,7 @@ describe("state commands", () => {
         expect(read).toContain(
           "https://forgejo.samesies.gay/eve/orchalycious/pulls/39",
         );
-        expect(read).toContain("(merged 2026-07-01)");
+        expect(read).toContain("(done 2026-07-01)");
       } finally {
         b.cleanup();
       }

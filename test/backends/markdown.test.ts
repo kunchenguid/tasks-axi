@@ -741,7 +741,7 @@ describe("MarkdownStore", () => {
       }
     });
 
-    it("moves to done, records the pr link and a merged stamp", async () => {
+    it("moves to done and records the pr link without claiming a merge", async () => {
       const b = makeBacklog();
       try {
         const task = await b.store.transition("cert-cleanup", "done", {
@@ -751,7 +751,7 @@ describe("MarkdownStore", () => {
         expect(task.closed).toBe("2026-07-01");
         const read = b.read();
         expect(read).toContain("https://github.com/o/r/pull/7");
-        expect(read).toContain("(merged 2026-07-01)");
+        expect(read).toContain("(done 2026-07-01)");
       } finally {
         b.cleanup();
       }
