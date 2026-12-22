@@ -46,6 +46,7 @@ The CLI layer never knows which backend is active — it only talks to the `Stor
 README "The kata backend" has the user-visible behavior; these are the rules behind it.
 
 - **Native gates are read-only holds.** They make `ready` agree with kata; never write one back as a tasks-axi hold.
+  Schedule verdicts come from `kata ready`, which knows every time zone rule; never calculate them here.
 - **`done` validates links, then closes, then writes** links and the note, and leaves `tasks_axi.state` alone.
 - **`hold_reason` is written last.** It alone decides whether a hold exists, so a hold or unhold that fails partway can be retried.
 - **Every mutation reads and writes inside one `mutate` call**, which holds `<tmpdir>/tasks-axi-kata.lock` and waits up to 30 seconds for it.

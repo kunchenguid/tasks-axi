@@ -240,7 +240,7 @@ Existing `backlog.md` tasks are not imported.
 - **`done` closes the issue as done**, with the PR as evidence, or without `--pr` an `external` note that claims no test or review.
   If kata refuses to close the issue, for example because it has open subtasks, or `--pr` or `--report` is invalid, nothing changes.
   `kata reopen` returns a finished task to its earlier state, while `tasks-axi reopen` always returns it to Queued.
-- **`ready` also follows kata's own blockers and dates.** A task with an open blocker in another kata project, marked `someday`, or scheduled for a future date or time shows as held; change that in kata, because `unhold` refuses to.
+- **`ready` also follows kata's own blockers and dates.** A task with an open blocker in another kata project, marked `someday`, or not yet released by its kata schedule shows as held; change that in kata, because `unhold` refuses to.
 - **`rm` soft-deletes the issue**, which `kata restore` undoes. It also refuses a task that blocks an open issue in another kata project.
 - **`update --archive-body`** saves the replaced body as a kata comment.
 - **`mv`, `prune`, `render`, and `public-followup`** fail with `UNSUPPORTED`, and `done` never prunes.
