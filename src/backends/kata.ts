@@ -15,6 +15,7 @@ import type {
   TaskQuery,
   TransitionOpts,
 } from "../model.js";
+import { validateId } from "../id.js";
 import type { Store } from "../store.js";
 import {
   applyPatch,
@@ -42,6 +43,7 @@ interface Issue extends Peer {
   metadata: Record<string, string | boolean>;
   created_at: string;
   closed_at?: string;
+  blocks?: Peer[];
   blocked_by?: Peer[];
   scheduled_on_date?: string;
 }
@@ -54,6 +56,7 @@ interface Row {
   ref: string;
   native?: Hold;
   managed?: Hold;
+  blocks?: Peer[];
 }
 
 type Runner = (
@@ -70,7 +73,10 @@ const run: Runner = (bin, args, input) =>
   spawnSync(bin, args, { encoding: "utf8", input, maxBuffer: Infinity });
 
 function taskId(issue: Issue) {
-  return String(issue.metadata?.["tasks_axi.id"] || issue.short_id);
+  return validateId(
+    String(issue.metadata?.["tasks_axi.id"] ?? issue.short_id),
+    [`Fix tasks_axi.id on ${issue.qualified_id} in kata`],
+  );
 }
 
 function data({ kind, repo, hold, meta }: Task) {
@@ -109,6 +115,14 @@ function projectIssue(issue: Issue, ids: Map<string, string>): Row {
         until: m["tasks_axi.hold_until"] as string | undefined,
       }
     : undefined;
+  if (
+    managed?.until !== undefined &&
+    !/^\d{4}-\d{2}-\d{2}$/.test(managed.until)
+  )
+    throw new AxiError(
+      `Invalid tasks_axi.hold_until on ${issue.qualified_id}: expected YYYY-MM-DD`,
+      "VALIDATION_ERROR",
+    );
   const task: Task = {
     id: taskId(issue),
     title: issue.title,
@@ -146,7 +160,13 @@ function projectIssue(issue: Issue, ids: Map<string, string>): Row {
     };
   if (native && task.state !== "done" && !isHoldActive(task))
     task.hold = native;
-  return { task, ref: issue.qualified_id, managed, native };
+  return {
+    task,
+    ref: issue.qualified_id,
+    managed,
+    native,
+    blocks: issue.blocks,
+  };
 }
 
 function find(rows: Row[], id: string) {
@@ -337,9 +357,8 @@ export class KataStore implements Store {
         [...args, "--", ref],
         before.body !== task.body ? (task.body ?? "") : undefined,
       );
-    if (data(before) !== data(task)) this.meta(ref, "data", data(task));
-    if (managed?.until !== task.hold?.until)
-      this.meta(ref, "hold_until", task.hold?.until);
+    this.meta(ref, "data", data(task));
+    this.meta(ref, "hold_until", task.hold?.until);
     if (!!managed !== !!task.hold)
       this.call(["label", task.hold ? "add" : "rm", "--", ref, "held"]);
     if (managed?.reason !== task.hold?.reason)
@@ -399,11 +418,18 @@ export class KataStore implements Store {
   async remove(id: string) {
     return mutate(() => {
       const rows = this.rows(),
-        { task, ref } = find(rows, id);
+        { task, ref, blocks } = find(rows, id);
       requireNoActiveDependents(
         rows.map((r) => r.task),
         id,
       );
+      const peer = blocks?.find((p) => p.status === "open");
+      if (peer)
+        throw new AxiError(
+          `Task "${id}" is still blocking ${peer.qualified_id}`,
+          "VALIDATION_ERROR",
+          [`Unlink ${peer.qualified_id} in kata before removing this task`],
+        );
       this.call(["delete", "--force", "--confirm", "DELETE " + ref, "--", ref]);
       return task;
     });

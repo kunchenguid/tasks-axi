@@ -196,7 +196,7 @@ function validatePathValue(
   if (value === undefined) return undefined;
   if (value.trim() === "") {
     throw new AxiError(`${source} must not be empty`, "VALIDATION_ERROR", [
-      "Set it to a backlog path or remove the empty override",
+      "Provide a non-empty value or remove the empty override",
     ]);
   }
   return value;
@@ -254,8 +254,11 @@ export function resolveConfig(overrides: ConfigOverrides = {}): ResolvedConfig {
   );
 
   const config: ResolvedConfig = { backend, path, doneKeep };
-  if (backend === "kata")
+  if (backend === "kata") {
     config.kata = { bin: "kata", ...homeToml.kata, ...projectToml.kata };
+    validatePathValue(config.kata.project, "kata.project");
+    validatePathValue(config.kata.workspace, "kata.workspace");
+  }
   if (archive) {
     config.archivePath = isAbsolute(archive) ? archive : resolve(cwd, archive);
   }
