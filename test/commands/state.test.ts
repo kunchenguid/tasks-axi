@@ -944,7 +944,7 @@ describe("state commands", () => {
       const { root, kata } = home("mate");
       const move = (...args: string[]) =>
         mvCommand(["cert-cleanup", ...args, "--to-root", root], source.ctx);
-      await expect(move("--to", source.path)).rejects.toThrow("either");
+      await expect(move("--to", source.path)).rejects.toThrow("together");
       await expect(
         mvCommand(
           ["cert-cleanup", "--to-root", join(root, "missing")],
@@ -994,9 +994,9 @@ describe("state commands", () => {
           mvCommand([...ids, "--to-root", root], source.ctx),
         ).rejects.toThrow(
           step === "second delete"
-            ? /Still in source: cert-cleanup$/
+            ? /still in the source: cert-cleanup$/
             : step === "rollback"
-              ? /"cert-cleanup" partially/
+              ? /could not be undone.*: cert-cleanup$/
               : /interrupted/,
         );
         expect(kata.issues).toHaveLength(

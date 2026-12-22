@@ -1210,7 +1210,7 @@ export function applyPatch(task: Task, patch: TaskPatch): TaskUpdateChange[] {
 }
 
 /**
- * Refuse any move that would split a dependency edge across the two files. A
+ * Refuse any move that would split a dependency edge across the two stores. A
  * moved item may not (a) leave an active dependent behind that is blocked-by
  * it, nor (b) point at a blocker/parent that stays in the source and is
  * absent from the destination. An edge wholly inside the moved set is fine
@@ -1225,7 +1225,7 @@ export function requireNoSplitDeps(
 ): void {
   const movedSet = new Set(ids);
 
-  // (a) An active dependent left in the source would point across files at a
+  // (a) An active dependent left in the source would point across stores at a
   //     now-absent blocker. This is the single-id "still blocking" guard,
   //     with in-set dependents excluded because they move too.
   for (const id of ids) {
@@ -1250,7 +1250,7 @@ export function requireNoSplitDeps(
 
   // (b) A moved item's blocker must travel with it or already exist in the
   //     destination; otherwise its `blocked-by` edge would dangle across
-  //     files.
+  //     stores.
   for (const id of ids) {
     const found = source.find((t) => t.id === id);
     if (!found) continue;

@@ -26,12 +26,7 @@ import {
   readyPublicFollowups,
   readyTasks,
 } from "../derive.js";
-import {
-  AxiError,
-  notFound,
-  partialMoveError,
-  unsupported,
-} from "../errors.js";
+import { AxiError, notFound, partialMoveError } from "../errors.js";
 import { formatCountLine } from "../format.js";
 import { validateDependencyId } from "../id.js";
 import type { Dep, Hold, HoldKind, Task } from "../model.js";
@@ -102,8 +97,10 @@ ready_public_followups group; use tasks-axi public-followup ready for their full
 Held work is excluded by default; --include-held shows it in a separate held group.`;
 
 export const MV_HELP = `usage: tasks-axi mv <id> [<id>...] (--to <path-or-dir> | --to-root <dir>)
-Move tasks to markdown (--to) or an existing home's configured store (--to-root).
-Markdown pairs move atomically. Kata moves copy all tasks before removing originals.
+Move one or more tasks to a markdown backlog (--to), or to the store an existing
+directory is configured to use (--to-root).
+Between markdown files the move is atomic. With kata on either side, every task is
+copied before any original is removed.
 Pass a whole connected set (a blocker and its dependents) to move it together;
 their blocked-by links and reason strings are preserved byte-exact.
 Duplicate ids are ignored after their first occurrence.
@@ -656,7 +653,13 @@ export async function mvCommand(
     takeFlag(args, "--to-root"),
   );
   if (root !== undefined && to !== undefined)
-    throw new AxiError("Choose either --to or --to-root", "VALIDATION_ERROR");
+    throw new AxiError(
+      "--to and --to-root cannot be used together",
+      "VALIDATION_ERROR",
+      [
+        "No tasks were moved; use --to for a markdown backlog or --to-root for a directory's configured store",
+      ],
+    );
   if (to === undefined && root === undefined) {
     throw new AxiError("--to <path-or-dir> is required", "VALIDATION_ERROR", [
       "Name the destination backlog, e.g. `--to ../other/data/backlog.md`",
@@ -673,8 +676,9 @@ export async function mvCommand(
 
   if (root && (!existsSync(root) || !statSync(root).isDirectory()))
     throw new AxiError(
-      "--to-root requires an existing directory",
+      `--to-root is not an existing directory: ${root}`,
       "VALIDATION_ERROR",
+      ["No tasks were moved; correct the path or create the directory first"],
     );
   const cwd = resolve(root ?? ".");
   const destination = root ? resolveConfig({ cwd, env: {} }) : undefined;
@@ -745,6 +749,8 @@ async function copyTasks(source: Store, target: Store, tasks: Task[]) {
     [...pending.keys()],
   );
   const caps = target.capabilities();
+  const unsupportedHint =
+    "No tasks were moved; leave this task out, or use --to to move it to a markdown backlog";
   const ordered: Task[] = [];
   while (pending.size) {
     const task = [...pending.values()].find((t) =>
@@ -752,25 +758,41 @@ async function copyTasks(source: Store, target: Store, tasks: Task[]) {
     );
     if (!task)
       throw new AxiError(
-        `Dependency cycle prevents moving: ${[...pending.keys()].join(", ")}`,
+        `Cannot move tasks in or blocked by a dependency cycle: ${[...pending.keys()].join(", ")}`,
         "VALIDATION_ERROR",
+        [
+          "No tasks were moved; remove a dependency that forms the cycle, then run `mv` again",
+        ],
       );
     if (
       !caps.publicFollowups &&
       (task.kind === PUBLIC_FOLLOWUP_KIND || task.public_followup)
     )
-      throw unsupported(`public follow-up "${task.id}"`, caps.backend);
+      throw new AxiError(
+        `Cannot move "${task.id}": the ${caps.backend} backend does not support public follow-ups`,
+        "UNSUPPORTED",
+        [unsupportedHint],
+      );
     if (caps.backend === "kata") {
       if (task.state === "done")
-        throw unsupported(`moving Done task "${task.id}"`, caps.backend);
+        throw new AxiError(
+          `Cannot move "${task.id}": the kata backend does not accept Done tasks`,
+          "UNSUPPORTED",
+          [unsupportedHint],
+        );
       const edge = task.deps.find((d) => d.type !== "blocked-by");
-      if (edge) throw unsupported(`${edge.type} on "${task.id}"`, caps.backend);
+      if (edge)
+        throw new AxiError(
+          `Cannot move "${task.id}": the kata backend does not support its ${edge.type} dependency on "${edge.id}"`,
+          "UNSUPPORTED",
+          [unsupportedHint],
+        );
     }
     ordered.push(task);
     pending.delete(task.id);
   }
 
-  // Keep the ids still present on both sides in dependency order.
+  // Ids now in both stores, blockers first.
   const copies: string[] = [];
   let removed = false;
   try {
@@ -786,9 +808,12 @@ async function copyTasks(source: Store, target: Store, tasks: Task[]) {
   } catch (error) {
     if (removed)
       throw new AxiError(
-        `Move partially completed. All tasks copied. Still in source: ${copies.join(", ")}`,
+        `Move partially completed; every task is in the destination, but these are also still in the source: ${copies.join(", ")}`,
         "CONFLICT",
-        [String(error)],
+        [
+          "Remove them from the source with `tasks-axi rm`, last listed first; do not run `mv` again",
+          `Source removal failed: ${String(error)}`,
+        ],
       );
     let rollbackError: unknown;
     for (let i = copies.length - 1; i >= 0; i--) {

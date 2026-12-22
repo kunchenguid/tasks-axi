@@ -60,12 +60,12 @@ export function partialMoveError(
       ? rollbackError.message
       : String(rollbackError);
   return new AxiError(
-    `Move of "${id}" partially completed; task now exists in both backlogs`,
+    `Move failed and could not be undone; still in the source, and possibly also in the destination: ${id}`,
     "CONFLICT",
     [
-      "Remove the duplicate from the destination backlog manually before retrying",
+      "Remove any copies from the destination with `tasks-axi rm`, dependents first, then run `mv` again",
       `Move failed: ${originalMessage}`,
-      `Destination rollback failed: ${rollbackMessage}`,
+      `Removing the copies failed: ${rollbackMessage}`,
     ],
   );
 }
