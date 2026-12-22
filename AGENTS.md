@@ -5,7 +5,7 @@ Markdown (default) and kata backends ship behind a `Store` seam; sqlite (P2) and
 
 ## Architecture
 
-The CLI layer never knows which backend is active — it only talks to the `Store` interface (`mv`, which is markdown-only, is the one exception).
+The CLI layer never knows which backend is active — it only talks to the `Store` interface (`mv`, which dispatches by store pair, is the one exception).
 
 - `src/cli.ts` — `runAxiCli` wiring: `DESCRIPTION`, `TOP_HELP`, the verb→handler map (with aliases create/view/edit/delete/close), the optional `task` noun prefix, and the global `--backend` / `--file` flags (stripped before handlers, parsed for `resolveContext`).
 - `src/context.ts` — `resolveTasksContext` builds the backend `Store` + `ResolvedConfig`; every command receives this `TasksContext`.
@@ -62,7 +62,8 @@ README "The kata backend" has the user-visible behavior; these are the rules beh
 - **`done` on an already-Done task** stays idempotent but backfills supplied `--pr`, `--report`, and non-duplicate `--note` metadata without replacing the original closed date.
 - **Dependency mutations validate targets.** `add --blocked-by` and `block --by` reject missing blockers and self-blocks. Parsed dangling blockers are still treated as resolved for legacy hand-edited files.
 - **Blocking tasks are protected.** `rm` and single-id `mv` reject a task that still blocks active dependents; unblock or complete the dependents first.
-- **`mv` is a multi-id atomic cross-file move.** `mv <id> [<id>...] --to <path>` moves a whole connected set in one transaction (`MarkdownStore.moveManyTo` under a two-file `withLocks`): all land or none do, no intermediate on-disk state that loses a link. Intra-set `blocked-by` edges (reason strings included) survive because both endpoints travel together; `requireNoSplitDeps` refuses and names any edge whose blocker/dependent would be stranded across the two files. Single-id `mv` is just N=1 (`moveTo` delegates to `moveManyTo`), so its byte output is unchanged. Moved items are re-rendered canonically, so trailing blank separators before the next item/section are dropped (a move-then-move-back is byte-exact only when the source had no such trailing blank).
+- **`mv --to-root <dir>` resolves the destination with an empty environment.** `--to` always targets markdown. With Kata on either side, copy blockers first and remove dependents first. Roll back copies only until the first source deletion succeeds.
+- **Markdown pairs move atomically.** `mv <id> [<id>...] --to <path>` moves a whole connected set in one transaction (`MarkdownStore.moveManyTo` under a two-file `withLocks`): all land or none do, no intermediate on-disk state that loses a link. Intra-set `blocked-by` edges (reason strings included) survive because both endpoints travel together; `requireNoSplitDeps` refuses and names any edge whose blocker/dependent would be stranded across the two files. Single-id `mv` is just N=1 (`moveTo` delegates to `moveManyTo`), so its byte output is unchanged. Moved items are re-rendered canonically, so trailing blank separators before the next item/section are dropped (a move-then-move-back is byte-exact only when the source had no such trailing blank).
 - **Structured holds gate readiness.** `hold <id> --reason "<text>" [--until YYYY-MM-DD] [--kind captain|external|load|parked|future]` writes canonical hold tags; `unhold <id>` clears them.
   Hold reasons are single-line tag values without parentheses because parentheses delimit managed tags.
   Active holds keep queued tasks out of `ready`, while `ready --include-held` emits a separate `held` group.

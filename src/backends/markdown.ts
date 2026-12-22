@@ -6,7 +6,7 @@ import {
   unlinkSync,
 } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { AxiError } from "../errors.js";
+import { AxiError, partialMoveError } from "../errors.js";
 import { validateDependencyId, validateId } from "../id.js";
 import type {
   Dep,
@@ -279,7 +279,7 @@ function sameMeta(
   );
 }
 
-function taskToInput(task: Task): TaskInput {
+export function taskToInput(task: Task): TaskInput {
   const input: TaskInput = {
     id: task.id,
     title: task.title,
@@ -468,30 +468,6 @@ export class MarkdownStore implements Store {
     if (!found) return;
     found.section.entries.splice(found.index, 1);
     this.persist(loaded);
-  }
-
-  private partialMoveError(
-    id: string,
-    originalError: unknown,
-    rollbackError: unknown,
-  ): AxiError {
-    const originalMessage =
-      originalError instanceof Error
-        ? originalError.message
-        : String(originalError);
-    const rollbackMessage =
-      rollbackError instanceof Error
-        ? rollbackError.message
-        : String(rollbackError);
-    return new AxiError(
-      `Move of "${id}" partially completed; task now exists in both backlogs`,
-      "CONFLICT",
-      [
-        "Remove the duplicate from the destination backlog manually before retrying",
-        `Source removal failed: ${originalMessage}`,
-        `Destination rollback failed: ${rollbackMessage}`,
-      ],
-    );
   }
 
   private taskFromInput(input: TaskInput): Task {
@@ -717,7 +693,11 @@ export class MarkdownStore implements Store {
         }
       }
 
-      this.requireNoSplitDeps(doc, targetDoc, uniqueIds);
+      requireNoSplitDeps(
+        this.allTasks(doc),
+        target.allTasks(targetDoc),
+        uniqueIds,
+      );
 
       const moved: Task[] = [];
       for (const found of founds) {
@@ -746,77 +726,12 @@ export class MarkdownStore implements Store {
         try {
           for (const id of uniqueIds) target.removeCreatedTask(id);
         } catch (rollbackError) {
-          throw this.partialMoveError(
-            uniqueIds.join(", "),
-            error,
-            rollbackError,
-          );
+          throw partialMoveError(uniqueIds.join(", "), error, rollbackError);
         }
         throw error;
       }
       return moved;
     });
-  }
-
-  /**
-   * Refuse any move that would split a dependency edge across the two files. A
-   * moved item may not (a) leave an active dependent behind that is blocked-by
-   * it, nor (b) point at a blocker/parent that stays in the source and is
-   * absent from the destination. An edge wholly inside the moved set is fine
-   * because both endpoints travel together. Generalizes the single-id
-   * `requireNoActiveDependents` + destination `requireExistingDeps` guards so a
-   * connected set can move as one, while a stray endpoint is still named.
-   */
-  private requireNoSplitDeps(
-    doc: BacklogDoc,
-    targetDoc: BacklogDoc,
-    ids: string[],
-  ): void {
-    const movedSet = new Set(ids);
-
-    // (a) An active dependent left in the source would point across files at a
-    //     now-absent blocker. This is the single-id "still blocking" guard,
-    //     with in-set dependents excluded because they move too.
-    for (const id of ids) {
-      const stranded = this.allTasks(doc)
-        .filter(
-          (task) =>
-            !movedSet.has(task.id) &&
-            task.state !== "done" &&
-            task.deps.some((dep) => dep.type === "blocked-by" && dep.id === id),
-        )
-        .map((task) => task.id);
-      if (stranded.length > 0) {
-        throw new AxiError(
-          `Task "${id}" is still blocking active tasks: ${stranded.join(", ")}`,
-          "VALIDATION_ERROR",
-          [
-            `Move them together, or unblock them first, e.g. \`tasks-axi unblock ${stranded[0]} --by ${id}\``,
-          ],
-        );
-      }
-    }
-
-    // (b) A moved item's blocker must travel with it or already exist in the
-    //     destination; otherwise its `blocked-by` edge would dangle across
-    //     files. `findEntry` only reads the doc it is handed, so it is safe to
-    //     probe the target doc from the source store here.
-    for (const id of ids) {
-      const found = this.findEntry(doc, id);
-      if (!found) continue;
-      for (const dep of found.entry.task.deps) {
-        if (movedSet.has(dep.id)) continue;
-        if (this.findEntry(targetDoc, dep.id)) continue;
-        const label = dep.type === "blocked-by" ? "blocker" : "dependency";
-        throw new AxiError(
-          `Cannot move "${id}": its ${label} "${dep.id}" would be stranded (not in the moved set and absent from the destination)`,
-          "VALIDATION_ERROR",
-          [
-            `Add "${dep.id}" to the same \`mv\`, or move it to the destination first`,
-          ],
-        );
-      }
-    }
   }
 
   // -------------------------------------------------------------------------
@@ -1292,4 +1207,64 @@ export function applyPatch(task: Task, patch: TaskPatch): TaskUpdateChange[] {
   }
   if (changed.length) task.links = deriveLinks(task.title);
   return changed;
+}
+
+/**
+ * Refuse any move that would split a dependency edge across the two files. A
+ * moved item may not (a) leave an active dependent behind that is blocked-by
+ * it, nor (b) point at a blocker/parent that stays in the source and is
+ * absent from the destination. An edge wholly inside the moved set is fine
+ * because both endpoints travel together. Generalizes the single-id
+ * `requireNoActiveDependents` + destination `requireExistingDeps` guards so a
+ * connected set can move as one, while a stray endpoint is still named.
+ */
+export function requireNoSplitDeps(
+  source: Task[],
+  target: Task[],
+  ids: string[],
+): void {
+  const movedSet = new Set(ids);
+
+  // (a) An active dependent left in the source would point across files at a
+  //     now-absent blocker. This is the single-id "still blocking" guard,
+  //     with in-set dependents excluded because they move too.
+  for (const id of ids) {
+    const stranded = source
+      .filter(
+        (task) =>
+          !movedSet.has(task.id) &&
+          task.state !== "done" &&
+          task.deps.some((dep) => dep.type === "blocked-by" && dep.id === id),
+      )
+      .map((task) => task.id);
+    if (stranded.length > 0) {
+      throw new AxiError(
+        `Task "${id}" is still blocking active tasks: ${stranded.join(", ")}`,
+        "VALIDATION_ERROR",
+        [
+          `Move them together, or unblock them first, e.g. \`tasks-axi unblock ${stranded[0]} --by ${id}\``,
+        ],
+      );
+    }
+  }
+
+  // (b) A moved item's blocker must travel with it or already exist in the
+  //     destination; otherwise its `blocked-by` edge would dangle across
+  //     files.
+  for (const id of ids) {
+    const found = source.find((t) => t.id === id);
+    if (!found) continue;
+    for (const dep of found.deps) {
+      if (movedSet.has(dep.id)) continue;
+      if (target.some((t) => t.id === dep.id)) continue;
+      const label = dep.type === "blocked-by" ? "blocker" : "dependency";
+      throw new AxiError(
+        `Cannot move "${id}": its ${label} "${dep.id}" would be stranded (not in the moved set and absent from the destination)`,
+        "VALIDATION_ERROR",
+        [
+          `Add "${dep.id}" to the same \`mv\`, or move it to the destination first`,
+        ],
+      );
+    }
+  }
 }

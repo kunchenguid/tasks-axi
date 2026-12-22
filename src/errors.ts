@@ -45,3 +45,27 @@ export function unsupported(capability: string, backend: string): AxiError {
     "UNSUPPORTED",
   );
 }
+
+export function partialMoveError(
+  id: string,
+  originalError: unknown,
+  rollbackError: unknown,
+): AxiError {
+  const originalMessage =
+    originalError instanceof Error
+      ? originalError.message
+      : String(originalError);
+  const rollbackMessage =
+    rollbackError instanceof Error
+      ? rollbackError.message
+      : String(rollbackError);
+  return new AxiError(
+    `Move of "${id}" partially completed; task now exists in both backlogs`,
+    "CONFLICT",
+    [
+      "Remove the duplicate from the destination backlog manually before retrying",
+      `Move failed: ${originalMessage}`,
+      `Destination rollback failed: ${rollbackMessage}`,
+    ],
+  );
+}

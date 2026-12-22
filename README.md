@@ -199,7 +199,8 @@ Targeted task mutations re-render only the affected task; every other line, incl
 An item's body includes every following indented or blank line, so multi-paragraph notes and indented Markdown content move intact with the task.
 Trailing separator blanks remain with the item's raw source for byte-exact preservation without becoming part of its structured body.
 Maintenance commands are explicit exceptions: `render` normalizes every recognized task, `prune` trims the chosen section into the archive, and `mv` writes both source and destination backlogs.
-`mv <id> [<id>...] --to <path-or-dir>` moves one or more tasks as one atomic cross-file transaction.
+`mv <id> [<id>...] --to-root <dir>` reads the existing destination directory's configuration. `--backend`, `--file` and `TASKS_AXI_*` apply only to the source.
+Use `--to <path-or-dir>` to write markdown regardless of the source. Moves between markdown files are atomic.
 To move a dependency-connected set, include every linked blocker and active dependent in the same command, unless the other endpoint already exists in the destination backlog.
 The command refuses a move that would strand a dependency across the two files, while preserving intra-set `blocked-by` links and their reason strings.
 Moved tasks are re-rendered canonically, so their multi-paragraph bodies remain intact but a trailing blank separator before the next item or section is dropped.
@@ -243,7 +244,9 @@ Existing `backlog.md` tasks are not imported.
 - **`ready` also follows kata's own blockers and dates.** A task with an open blocker in another kata project, marked `someday`, or not yet released by its kata schedule shows as held; change that in kata, because `unhold` refuses to.
 - **`rm` soft-deletes the issue**, which `kata restore` undoes. It also refuses a task that blocks an open issue in another kata project.
 - **`update --archive-body`** saves the replaced body as a kata comment.
-- **`mv`, `prune`, `render`, and `public-followup`** fail with `UNSUPPORTED`, and `done` never prunes.
+- **`mv` copies the whole set before deleting originals.** If deletion has already started and an original is gone, the command keeps all copies and lists the ids still in the source. Earlier failures roll back the copies and report any duplicates left behind.
+  Moves involving Kata reject dependency cycles. Kata destinations also reject Done tasks, public follow-ups and dependencies other than `blocked-by`.
+- **`prune`, `render`, and `public-followup`** fail with `UNSUPPORTED`, and `done` never prunes.
 - **Bad `tasks_axi.*` metadata stops every command.** If two issues share a task id, or `tasks_axi.id`, `tasks_axi.state`, `tasks_axi.data` (including a `public-followup` kind), or a hold's `tasks_axi.hold_until` is invalid, the error names the issue; fix it with `kata meta set`.
 
 ## Configuration

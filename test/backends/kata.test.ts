@@ -19,159 +19,10 @@ import {
   blockCommand,
   unblockCommand,
   readyCommand,
-  mvCommand,
 } from "../../src/commands/state.js";
 import { pruneCommand, renderCommand } from "../../src/commands/maintain.js";
 import { publicFollowupCommand } from "../../src/commands/public-followup.js";
-
-function issue(id: string, title: string) {
-  return {
-    uid: "uid-" + id,
-    qualified_id: "fm#" + id,
-    short_id: id,
-    title,
-    status: "open",
-    body: "",
-    created_at: new Date().toISOString(),
-    metadata: {} as Record<string, string | boolean>,
-    labels: [] as string[],
-    blocks: [] as { uid: string; qualified_id: string; status: string }[],
-    blocked_by: [] as { uid: string; qualified_id: string; status: string }[],
-    subtasks: false,
-  };
-}
-
-function fixture(failOnce?: string) {
-  const issues: ReturnType<typeof issue>[] = [];
-  const ready: ReturnType<typeof issue>[] = [];
-  const writes: string[] = [];
-  const comments: string[] = [];
-  const store = new KataStore(
-    { bin: "wrapper", project: "fm", workspace: "local" },
-    (bin, argv, input) => {
-      expect(bin).toBe("wrapper");
-      expect(argv.slice(0, 5)).toEqual([
-        "--json",
-        "--project",
-        "fm",
-        "--workspace",
-        "local",
-      ]);
-      const args = argv.slice(5),
-        [cmd, sub] = args;
-      const value = (key: string) => args[args.indexOf(key) + 1];
-      const ok = (data: unknown = {}) => ({
-        status: 0,
-        stdout: JSON.stringify(data),
-        stderr: "",
-      });
-      const fail = (message: string) => ({
-        status: 3,
-        stdout: "",
-        stderr: JSON.stringify({
-          error: { kind: "validation", message, hint: "finish children" },
-        }),
-      });
-      if (cmd === "list") {
-        expect(args).toEqual([
-          "list",
-          "--status",
-          "all",
-          "--limit",
-          "0",
-          "--sort",
-          "oldest",
-        ]);
-        return ok({ issues });
-      }
-      if (cmd === "show") {
-        expect(args).toEqual(["show", "--", issues[0].qualified_id]);
-        return ok({ comments: comments.map((body) => ({ body })) });
-      }
-      if (cmd === "ready") return ok({ issues: ready });
-      writes.push(cmd);
-      if (cmd === failOnce) {
-        failOnce = undefined;
-        return fail("interrupted");
-      }
-      expect(args).toContain("--");
-      const [ref, key, val] = args.slice(args.indexOf("--") + 1);
-      const lookup = (id: string) => issues.find((i) => i.qualified_id === id)!;
-      const item =
-        cmd === "create" ? issue("k" + issues.length, ref) : lookup(ref);
-      switch (cmd) {
-        case "create":
-          if (
-            !args.includes("--force-new") &&
-            issues.some((i) => i.title === ref)
-          )
-            return fail("similar issue");
-          issues.push(item);
-          for (const [i, arg] of args.entries())
-            if (arg === "--meta") {
-              const pair = args[i + 1],
-                at = pair.indexOf("=");
-              item.metadata[pair.slice(0, at)] = pair.slice(at + 1);
-            }
-          break;
-        case "edit":
-          if (args.includes("--title")) item.title = value("--title");
-          break;
-        case "meta":
-          if (sub === "set") item.metadata[key] = val;
-          else delete item.metadata[key];
-          break;
-        case "label":
-          item.labels = sub === "add" ? [key] : [];
-          break;
-        case "comment":
-          comments.push(input!);
-          break;
-        case "close":
-          expect(args).toContain("--done");
-          if (
-            value("-m").length < 40 ||
-            !(
-              args.includes("--pr") ||
-              value("--evidence").startsWith("external:")
-            )
-          )
-            return fail("missing evidence");
-          if (item.subtasks) return fail("open subtasks");
-          item.status = "closed";
-          break;
-        case "reopen":
-          item.status = "open";
-          break;
-        case "delete":
-          expect(value("--confirm")).toBe("DELETE " + ref);
-          expect(args).toContain("--force");
-          issues.splice(issues.indexOf(item), 1);
-          break;
-        default:
-          throw Error(cmd);
-      }
-      if (cmd === "create" || cmd === "edit") {
-        if (args.includes("--body-stdin"))
-          item.body = input!.replace(/[\r\n]+$/, "");
-        if (args.includes("--blocked-by"))
-          item.blocked_by.push(lookup(value("--blocked-by")));
-        if (args.includes("--remove-blocked-by"))
-          item.blocked_by = item.blocked_by.filter(
-            (p) => p.qualified_id !== value("--remove-blocked-by"),
-          );
-      }
-      return ok();
-    },
-  );
-  return {
-    ctx: { store, config: { backend: "kata", path: "unused", doneKeep: 10 } },
-    issues,
-    ready,
-    writes,
-    comments,
-  };
-}
+import { fixture, issue } from "./kata-fixture.js";
 
 describe("kata backend", () => {
   it("rejects invalid stored tasks_axi metadata", async () => {
@@ -181,6 +32,16 @@ describe("kata backend", () => {
     for (const key of ["tasks_axi.data", "tasks_axi.state"]) {
       item.metadata = { [key]: "bad" };
       await expect(ctx.store.list({})).rejects.toThrow(`${key} on fm#abc`);
+    }
+    for (const data of [
+      { created: "bad" },
+      { reasons: { abc: 4 } },
+      { meta: [] },
+    ]) {
+      item.metadata = { "tasks_axi.data": JSON.stringify(data) };
+      await expect(ctx.store.list({})).rejects.toThrow(
+        "Invalid tasks_axi.data on fm#abc",
+      );
     }
     item.metadata = { "tasks_axi.data": '{"kind":"public-followup"}' };
     await expect(ctx.store.list({})).rejects.toMatchObject({
@@ -437,8 +298,9 @@ describe("kata backend", () => {
   it("derives leading kinds on create and for native issues", async () => {
     const { ctx, issues } = fixture();
     issues.push(issue("native", "SCOUT: investigate"));
-    expect(await ctx.store.create({ id: "new", title: "SCOUT: explore" }))
-      .toMatchObject({ kind: "scout" });
+    expect(
+      await ctx.store.create({ id: "new", title: "SCOUT: explore" }),
+    ).toMatchObject({ kind: "scout" });
     expect((await ctx.store.list({ kind: "scout" })).items).toHaveLength(2);
   });
 
@@ -471,12 +333,7 @@ describe("kata backend", () => {
 
   it("refuses unsupported commands", async () => {
     const { ctx } = fixture();
-    for (const command of [
-      mvCommand,
-      publicFollowupCommand,
-      pruneCommand,
-      renderCommand,
-    ])
+    for (const command of [publicFollowupCommand, pruneCommand, renderCommand])
       await expect(command([], ctx)).rejects.toMatchObject({
         code: "UNSUPPORTED",
       });

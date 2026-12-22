@@ -62,6 +62,7 @@ interface Issue extends Peer {
 interface Row {
   task: Task;
   ref: string;
+  created?: string | null;
   native?: Hold;
   managed?: Hold;
   blocks?: Peer[];
@@ -71,11 +72,12 @@ type Runner = (
   bin: string,
   args: string[],
   input?: string,
+  cwd?: string,
 ) => Pick<SpawnSyncReturns<string>, "stdout" | "stderr" | "status"> & {
   error?: NodeJS.ErrnoException;
 };
-const run: Runner = (bin, args, input) =>
-  spawnSync(bin, args, { encoding: "utf8", input, maxBuffer: Infinity });
+const run: Runner = (bin, args, input, cwd) =>
+  spawnSync(bin, args, { cwd, encoding: "utf8", input, maxBuffer: Infinity });
 
 function taskId(issue: Issue) {
   return validateId(
@@ -84,8 +86,20 @@ function taskId(issue: Issue) {
   );
 }
 
-function data({ kind, repo, hold }: Task) {
-  return JSON.stringify(sortCanonical({ kind, repo, hold_kind: hold?.kind }));
+function data({ kind, repo, hold, deps, meta }: Task, created?: string | null) {
+  const reasons = deps
+    .filter((d) => d.reason !== undefined)
+    .map((d) => [d.id, d.reason]);
+  return JSON.stringify(
+    sortCanonical({
+      kind,
+      repo,
+      hold_kind: hold?.kind,
+      created,
+      meta,
+      reasons: reasons.length ? Object.fromEntries(reasons) : undefined,
+    }),
+  );
 }
 
 function issueState(issue: Issue): State {
@@ -112,6 +126,18 @@ function projectIssue(
       !fields ||
       typeof fields !== "object" ||
       Array.isArray(fields) ||
+      (fields.created != null &&
+        (typeof fields.created !== "string" ||
+          !DATE_RE.test(fields.created))) ||
+      (fields.meta !== undefined &&
+        (!fields.meta ||
+          typeof fields.meta !== "object" ||
+          Array.isArray(fields.meta))) ||
+      (fields.reasons !== undefined &&
+        (!fields.reasons ||
+          typeof fields.reasons !== "object" ||
+          Array.isArray(fields.reasons) ||
+          Object.values(fields.reasons).some((v) => typeof v !== "string"))) ||
       fields.kind === PUBLIC_FOLLOWUP_KIND
     )
       throw new Error();
@@ -143,7 +169,11 @@ function projectIssue(
     repo: fields.repo,
     hold: managed,
     priority: issue.priority,
-    created: currentLocalDate(new Date(issue.created_at)),
+    meta: fields.meta,
+    created:
+      fields.created === null
+        ? undefined
+        : (fields.created ?? currentLocalDate(new Date(issue.created_at))),
     closed: issue.closed_at
       ? currentLocalDate(new Date(issue.closed_at))
       : undefined,
@@ -153,8 +183,14 @@ function projectIssue(
   let native: Hold | undefined;
   for (const peer of issue.blocked_by ?? []) {
     const id = ids.get(peer.uid);
-    if (id) task.deps.push({ type: "blocked-by", id });
-    else if (peer.status === "open")
+    if (id) {
+      const reason = fields.reasons?.[id];
+      task.deps.push({
+        type: "blocked-by",
+        id,
+        ...(typeof reason === "string" ? { reason } : {}),
+      });
+    } else if (peer.status === "open")
       native = {
         reason: `blocked in kata by ${peer.qualified_id}`,
         kind: "external",
@@ -173,6 +209,7 @@ function projectIssue(
     task.hold = native;
   return {
     task,
+    created: fields.created,
     ref: issue.qualified_id,
     managed,
     native,
@@ -190,6 +227,7 @@ export class KataStore implements Store {
   constructor(
     private config: KataConfig,
     private runner: Runner = run,
+    readonly cwd = process.cwd(),
   ) {}
 
   capabilities() {
@@ -217,6 +255,7 @@ export class KataStore implements Store {
         ...args,
       ],
       input,
+      this.cwd,
     );
     if (result.error)
       throw new AxiError(
@@ -291,7 +330,10 @@ export class KataStore implements Store {
       const task: Task = {
         ...input,
         kind: input.kind ?? leadingKind(input.title),
-        created: currentLocalDate(),
+        created:
+          input.created === null
+            ? undefined
+            : (input.created ?? currentLocalDate()),
         state: input.state ?? "queued",
         deps: input.deps ?? [],
         links: [],
@@ -308,8 +350,18 @@ export class KataStore implements Store {
         "--meta",
         `tasks_axi.state=${task.state}`,
         "--meta",
-        `tasks_axi.data=${data(task)}`,
+        `tasks_axi.data=${data(task, input.created)}`,
       ];
+      if (task.hold) {
+        args.push(
+          "--label",
+          "held",
+          "--meta",
+          `tasks_axi.hold_reason=${task.hold.reason}`,
+        );
+        if (task.hold.until)
+          args.push("--meta", `tasks_axi.hold_until=${task.hold.until}`);
+      }
       if (task.priority !== undefined)
         args.push("--priority", String(task.priority));
       if (task.body) args.push("--body-stdin");
@@ -351,7 +403,11 @@ export class KataStore implements Store {
       args.push("--priority", String(task.priority));
     if (body !== undefined) {
       if (patch.archiveBody && before.body) {
-        const comments: { body: string }[] = this.call(["show", "--", ref]).comments;
+        const comments: { body: string }[] = this.call([
+          "show",
+          "--",
+          ref,
+        ]).comments;
         if (!comments.some((comment) => comment.body === before.body)) {
           this.call(["comment", "--body-stdin", "--", ref], before.body);
           changed.push("archive");
@@ -360,7 +416,7 @@ export class KataStore implements Store {
       args.push("--body-stdin");
     }
     if (args.length > 1) this.call([...args, "--", ref], body);
-    this.meta(ref, "data", data(task));
+    this.meta(ref, "data", data(task, row.created));
     this.meta(ref, "hold_until", task.hold?.until);
     if (!!managed !== !!task.hold)
       this.call(["label", task.hold ? "add" : "rm", "--", ref, "held"]);

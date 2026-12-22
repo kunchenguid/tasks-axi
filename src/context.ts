@@ -1,6 +1,10 @@
 import { KataStore } from "./backends/kata.js";
 import { MarkdownStore } from "./backends/markdown.js";
-import { type ConfigOverrides, type ResolvedConfig, resolveConfig } from "./config.js";
+import {
+  type ConfigOverrides,
+  type ResolvedConfig,
+  resolveConfig,
+} from "./config.js";
 import { AxiError } from "./errors.js";
 import type { Store } from "./store.js";
 import type { SuggestionGlobals } from "./suggestions.js";
@@ -22,20 +26,7 @@ export function resolveTasksContext(
 ): TasksContext {
   const config = resolveConfig(overrides);
 
-  if (config.backend !== "markdown" && !config.kata) {
-    throw new AxiError(
-      `Unsupported backend "${config.backend}"`,
-      "UNSUPPORTED",
-      ['Use "markdown" or "kata"'],
-    );
-  }
-
-  const store = config.kata
-    ? new KataStore(config.kata)
-    : new MarkdownStore({
-        path: config.path,
-        ...(config.archivePath ? { archivePath: config.archivePath } : {}),
-      });
+  const store = createStore(config, overrides.cwd ?? process.cwd());
   return {
     store,
     config,
@@ -49,4 +40,21 @@ export function requireCtx(ctx: TasksContext | undefined): TasksContext {
     throw new AxiError("backlog context was not resolved", "UNKNOWN");
   }
   return ctx;
+}
+
+export function createStore(config: ResolvedConfig, cwd: string): Store {
+  if (config.backend !== "markdown" && !config.kata) {
+    throw new AxiError(
+      `Unsupported backend "${config.backend}"`,
+      "UNSUPPORTED",
+      ['Use "markdown" or "kata"'],
+    );
+  }
+
+  return config.kata
+    ? new KataStore(config.kata, undefined, cwd)
+    : new MarkdownStore({
+        path: config.path,
+        ...(config.archivePath ? { archivePath: config.archivePath } : {}),
+      });
 }
