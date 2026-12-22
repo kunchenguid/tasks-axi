@@ -63,7 +63,7 @@ interface Issue extends Peer {
 interface Row {
   task: Task;
   ref: string;
-  created?: string | null;
+  fields: { created?: string | null; reasons?: Record<string, string> };
   native?: Hold;
   scheduled: boolean;
   managed?: Hold;
@@ -202,7 +202,7 @@ function projectIssue(
     task.hold = native;
   return {
     task,
-    created: fields.created,
+    fields,
     ref: issue.qualified_id,
     managed,
     native,
@@ -440,7 +440,7 @@ export class KataStore implements Store {
       args.push("--body-stdin");
     }
     if (args.length > 1) this.call([...args, "--", ref], body);
-    this.meta(ref, "data", data(task, row.created));
+    this.meta(ref, "data", data(task, row.fields.created));
     this.meta(ref, "hold_until", task.hold?.until);
     if (!!managed !== !!task.hold)
       this.call(["label", task.hold ? "add" : "rm", "--", ref, "held"]);
@@ -507,15 +507,21 @@ export class KataStore implements Store {
     });
   }
 
+  private dropReason({ task, ref, managed, fields }: Row, id: string) {
+    if (fields.reasons?.[id] === undefined) return;
+    const deps = task.deps.filter((d) => d.id !== id);
+    const stored = data({ ...task, hold: managed, deps }, fields.created);
+    this.meta(ref, "data", stored);
+  }
+
   private edge(id: string, dep: Dep, add: boolean) {
     return mutate(() => {
       const rows = this.rows(),
-        { task, ref, managed, created } = find(rows, id);
-      if (task.deps.some((d) => d.id === dep.id) === add) return false;
+        row = find(rows, id);
+      if (row.task.deps.some((d) => d.id === dep.id) === add) return false;
       const flag = add ? "--blocked-by" : "--remove-blocked-by";
-      this.call(["edit", flag, find(rows, dep.id).ref, "--", ref]);
-      const deps = task.deps.filter((d) => d.id !== dep.id);
-      this.meta(ref, "data", data({ ...task, hold: managed, deps }, created));
+      this.call(["edit", flag, find(rows, dep.id).ref, "--", row.ref]);
+      this.dropReason(row, dep.id);
       return true;
     });
   }

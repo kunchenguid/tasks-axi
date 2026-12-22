@@ -60,6 +60,15 @@ describe("kata backend", () => {
     );
   });
 
+  it("edits plain edges without writing metadata", async () => {
+    const { ctx, issues, writes } = fixture();
+    issues.push(issue("abc", "Begin"), issue("xyz", "Finish"));
+    const dep = { type: "blocked-by" as const, id: "abc" };
+    await ctx.store.addDep("xyz", dep);
+    await ctx.store.removeDep("xyz", dep);
+    expect(writes).toEqual(["edit", "edit"]);
+  });
+
   it("returns the committed task when readback fails", async () => {
     const { ctx, issues } = fixture("list", 2);
     const input = { id: "abc", title: "Begin" };
