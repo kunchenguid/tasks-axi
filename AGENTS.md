@@ -44,13 +44,13 @@ The CLI layer never knows which backend is active — it only talks to the `Stor
 ## Kata backend invariants
 
 - **Every issue in the project is a task.** The id is `tasks_axi.id` metadata, else kata's `short_id`; a closed issue is Done, else `tasks_axi.state` decides.
-- **Native gates are read-only holds.** An open blocker outside the project, `someday`, or a future schedule is shown as a hold so `ready` agrees with kata. Never write one back as a tasks-axi hold; `unhold` on one is refused.
+- **Native gates are read-only holds.** An open blocker outside the project, `someday`, or a future schedule is shown as a hold so `ready` agrees with kata. Never write one back as a tasks-axi hold; `unhold` on one is refused, as is `rm` of a task that blocks an open issue outside the project.
 - **`done` validates links, then closes, then writes** links and the note, so an invalid link or a refused close changes nothing.
   It also resets `tasks_axi.state` to `queued`, so a later `kata reopen` does not show the task in flight.
 - **`hold_reason` is written last.** It alone decides whether a hold exists, so a hold or unhold that fails partway can be retried.
 - **Every mutation reads and writes inside one `mutate` call**, which holds `<tmpdir>/tasks-axi-kata.lock` and waits up to 30 seconds for it.
   The lock serializes tasks-axi processes on one machine and temp directory, across all projects; it cannot see edits made directly in kata.
-- **Invalid metadata fails closed.** Duplicate ids and a bad `tasks_axi.state` or `tasks_axi.data` are errors naming the issue, never defaults.
+- **Invalid metadata fails closed.** Duplicate ids and a bad `tasks_axi.id`, `tasks_axi.state`, `tasks_axi.data` (including `kind: public-followup`), or `tasks_axi.hold_until` on a hold are errors naming the issue, never defaults.
 - `public-followup`, `mv`, `prune`, and `render` are `UNSUPPORTED`; `done` does not prune.
 - CI has no kata: `test/backends/kata.test.ts` injects a fake runner. Try changes against real kata only with a temporary `KATA_HOME` and with `KATA_SERVER` and `KATA_AUTH_TOKEN` unset.
 

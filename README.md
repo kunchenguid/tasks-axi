@@ -252,9 +252,10 @@ Existing `backlog.md` tasks are not imported.
 - **Simultaneous tasks-axi writes take turns.** The lock covers tasks-axi commands on one machine that share a temp directory (`TMPDIR`), whichever project they use.
   It does not cover edits made directly in kata or from another machine, so avoid changing the same task both ways at once.
   A command that waits 30 seconds fails with `LOCKED`.
-- **Bad `tasks_axi.*` metadata stops every command.** If two issues share a task id, or `tasks_axi.state` or `tasks_axi.data` is invalid, the error names the issue; fix it with `kata meta set`.
+- **Bad `tasks_axi.*` metadata stops every command.** If two issues share a task id, or `tasks_axi.id`, `tasks_axi.state`, `tasks_axi.data` (including a `public-followup` kind), or a hold's `tasks_axi.hold_until` is invalid, the error names the issue; fix it with `kata meta set`.
 
 `update --archive-body` saves the replaced body as a kata comment, and `rm` soft-deletes the issue, which `kata restore` undoes.
+`rm` also refuses a task that blocks an open issue in another kata project; unlink that issue in kata first.
 
 ## Configuration
 
@@ -285,7 +286,7 @@ Body replacements with `--archive-body` append superseded bodies to `note-archiv
 Every `[kata]` key is optional, and a project `.tasks.toml` overrides `~/.tasks-axi/config.toml` key by key.
 `bin` is the kata executable (default `kata`), `project` is the kata project name, and `workspace` is a directory whose `.kata.toml` names the project.
 Without `project` or `workspace`, kata uses the project bound to the current directory.
-The kata backend ignores `--file` and the `[markdown]` table.
+The kata backend does not use `--file`, `TASKS_AXI_FILE`, or the `[markdown]` table, but invalid values there, such as an empty `TASKS_AXI_FILE`, are still rejected.
 
 ## Backends
 
