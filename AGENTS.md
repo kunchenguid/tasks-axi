@@ -46,7 +46,7 @@ The CLI layer never knows which backend is active — it only talks to the `Stor
 - **Every issue in the project is a task.** The id is `tasks_axi.id` metadata, else kata's `short_id`; a closed issue is Done, else `tasks_axi.state` decides.
 - **Native gates are read-only holds.** An open blocker outside the project, `someday`, or a future schedule is shown as a hold so `ready` agrees with kata. Never write one back as a tasks-axi hold; `unhold` on one is refused, as is `rm` of a task that blocks an open issue outside the project.
 - **`done` validates links, then closes, then writes** links and the note, so an invalid link or a refused close changes nothing.
-  It also resets `tasks_axi.state` to `queued`, so a later `kata reopen` does not show the task in flight.
+  It leaves `tasks_axi.state` alone, so a plain `kata reopen` restores that state; `tasks-axi reopen` sets it to `queued`.
 - **`hold_reason` is written last.** It alone decides whether a hold exists, so a hold or unhold that fails partway can be retried.
 - **Every mutation reads and writes inside one `mutate` call**, which holds `<tmpdir>/tasks-axi-kata.lock` and waits up to 30 seconds for it.
   The lock serializes tasks-axi processes on one machine and temp directory, across all projects; it cannot see edits made directly in kata.

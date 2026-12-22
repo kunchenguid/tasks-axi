@@ -241,8 +241,8 @@ Existing `backlog.md` tasks are not imported.
   Its evidence is the PR when you pass `--pr`; otherwise it is that message, recorded as `external`, which claims no test or review.
   The PR and report are also added to the title and the note to the body.
   If kata refuses to close the issue, for example because it has open subtasks, or `--pr` or `--report` is invalid, nothing changes.
-  A task finished with `done` and later reopened with `kata reopen` comes back as Queued.
-- **`ready` also follows kata's own blockers and dates.** Besides `blocked-by` tasks and holds, a task stays out of `ready` while it has an open blocker in another kata project, is marked `someday`, or is scheduled for a future date.
+  `kata reopen` returns a finished task to its earlier state (In flight if it had been started), while `tasks-axi reopen` always returns it to Queued.
+- **`ready` also follows kata's own blockers and dates.** Besides `blocked-by` tasks and holds, a task stays out of `ready` while it has an open blocker in another kata project, is marked `someday`, or is scheduled for a future date or time.
   These appear as holds, but `unhold` refuses to clear them; change them in kata.
   Issue owners are ignored, so an issue someone has claimed in kata can still be `ready`.
 - **`kata ready` does not know about tasks-axi state.** It can still list tasks that are in flight or held here.

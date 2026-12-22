@@ -11,7 +11,7 @@ metadata:
 
 # tasks-axi
 
-Agent ergonomic task & backlog manager for the current workspace. Prefer this over hand-editing backlog.md for task state, dependency, or hold changes.
+Agent ergonomic task & backlog manager for the current workspace. Prefer this over direct edits for task state, dependency, or hold changes.
 
 ## When to use
 
