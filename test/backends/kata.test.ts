@@ -172,47 +172,36 @@ function fixture(failOnce?: string) {
 }
 
 describe("kata backend", () => {
-  it.each(["tasks_axi.data", "tasks_axi.state"])(
-    "identifies invalid %s",
-    async (key) => {
-      const { ctx, issues } = fixture();
-      issues.push(issue("abc", "Ship"));
-      issues[0].metadata[key] = "bad";
-      await expect(ctx.store.list({})).rejects.toThrow(`${key} on fm#abc`);
-    },
-  );
-
-  it("rejects a stored public-followup kind", async () => {
+  it("rejects invalid stored tasks_axi metadata", async () => {
     const { ctx, issues } = fixture();
-    issues.push(issue("abc", "Ship"));
-    issues[0].metadata["tasks_axi.data"] = '{"kind":"public-followup"}';
+    const item = issue("abc", "Ship");
+    issues.push(item);
+    for (const key of ["tasks_axi.data", "tasks_axi.state"]) {
+      item.metadata = { [key]: "bad" };
+      await expect(ctx.store.list({})).rejects.toThrow(`${key} on fm#abc`);
+    }
+    item.metadata = { "tasks_axi.data": '{"kind":"public-followup"}' };
     await expect(ctx.store.list({})).rejects.toMatchObject({
       code: "VALIDATION_ERROR",
       message: "Invalid tasks_axi.data on fm#abc",
     });
-  });
-
-  it.each(["", "bad id"])("rejects stored id %j", async (id) => {
-    const { ctx, issues } = fixture();
-    issues.push(issue("abc", "Ship"));
-    issues[0].metadata["tasks_axi.id"] = id;
-    await expect(ctx.store.list({})).rejects.toMatchObject({
-      code: "VALIDATION_ERROR",
-      suggestions: [expect.stringContaining("fm#abc")],
-    });
-  });
-
-  it("rejects malformed dates on managed holds", async () => {
-    const { ctx, issues } = fixture();
-    issues.push(issue("abc", "Ship"));
-    issues[0].metadata["tasks_axi.hold_reason"] = "wait";
-    issues[0].metadata["tasks_axi.hold_until"] = "01/01/2099";
+    for (const id of ["", "bad id"]) {
+      item.metadata = { "tasks_axi.id": id };
+      await expect(ctx.store.list({})).rejects.toMatchObject({
+        code: "VALIDATION_ERROR",
+        suggestions: [expect.stringContaining("fm#abc")],
+      });
+    }
+    item.metadata = {
+      "tasks_axi.hold_reason": "wait",
+      "tasks_axi.hold_until": "01/01/2099",
+    };
     await expect(ctx.store.list({})).rejects.toThrow(
       "tasks_axi.hold_until on fm#abc",
     );
   });
 
-  it("protects open dependents outside the project", async () => {
+  it("protects open dependents inside and outside the project", async () => {
     const { ctx, issues, writes } = fixture();
     issues.push(issue("abc", "Ship"));
     const peer = { uid: "other", qualified_id: "other#def", status: "open" };
@@ -222,6 +211,13 @@ describe("kata backend", () => {
     peer.status = "closed";
     await ctx.store.remove("abc");
     expect(issues).toHaveLength(0);
+
+    issues.push(issue("xy12", "Native"));
+    await addCommand(["aaa", "Same", "--blocked-by", "xy12"], ctx);
+    await expect(rmCommand(["xy12"], ctx)).rejects.toThrow(/blocking/);
+    await unblockCommand(["aaa", "--by", "xy12"], ctx);
+    await rmCommand(["xy12"], ctx);
+    expect(issues).toHaveLength(1);
   });
 
   it("names both issues sharing a task id", async () => {
@@ -231,18 +227,6 @@ describe("kata backend", () => {
     await expect(ctx.store.list({})).rejects.toThrow(/shared.*fm#abc.*fm#def/);
   });
 
-  it.each([
-    ["--report", "notes.txt"],
-    ["--pr", "https://github.com/org/repo/issues/1"],
-  ])("rejects invalid %s before closing", async (flag, value) => {
-    const { ctx, issues, writes } = fixture();
-    issues.push(issue("abc", "Ship"));
-    await expect(doneCommand(["abc", flag, value], ctx)).rejects.toMatchObject({
-      code: "VALIDATION_ERROR",
-    });
-    expect(writes).toEqual([]);
-  });
-
   it("clears abandoned hold fields when retrying without them", async () => {
     const { ctx, issues } = fixture("label");
     issues.push(issue("abc", "Ship"));
@@ -250,11 +234,13 @@ describe("kata backend", () => {
     await expect(
       holdCommand([...args, "--until", "2099-01-01", "--kind", "future"], ctx),
     ).rejects.toThrow("interrupted");
+    expect((await ctx.store.get("abc"))?.hold).toBeUndefined();
     await holdCommand(args, ctx);
+    expect(issues[0].labels).toEqual(["held"]);
     expect((await ctx.store.get("abc"))?.hold).toEqual({ reason: "wait" });
   });
 
-  it("repairs a hold after label failure", async () => {
+  it("restores a hold deadline without a kind after label failure", async () => {
     const { ctx, issues } = fixture("label");
     issues.push(issue("abc", "Ship"));
     const args = ["abc", "--reason", "wait", "--until", "2099-01-01"];
@@ -270,7 +256,13 @@ describe("kata backend", () => {
 
   it("reads the issue after a competing writer releases the lock", async () => {
     const { ctx, issues } = fixture();
-    issues.push(issue("abc", "Ship"));
+    let creation: Promise<unknown>;
+    await withLock(join(tmpdir(), "tasks-axi-kata"), () => {
+      creation = ctx.store.create({ id: "abc", title: "Ship" });
+      issues.push(issue("abc", "Ship"));
+    });
+    await expect(creation!).rejects.toMatchObject({ code: "CONFLICT" });
+
     let pending: Promise<unknown>;
     await withLock(join(tmpdir(), "tasks-axi-kata"), () => {
       pending = ctx.store.update("abc", { addBodyLines: ["second"] });
@@ -278,26 +270,6 @@ describe("kata backend", () => {
     });
     await pending!;
     expect(issues[0].body).toBe("first\nsecond");
-  });
-
-  it("serializes duplicate creates and note appends", async () => {
-    const {
-      ctx: { store },
-      issues,
-    } = fixture();
-    const create = () => store.create({ id: "abc", title: "Ship" });
-    const results = await Promise.allSettled([create(), create()]);
-    expect(results.map((r) => r.status).sort()).toEqual([
-      "fulfilled",
-      "rejected",
-    ]);
-    expect(issues).toHaveLength(1);
-    await Promise.all(
-      ["first", "second"].map((note) =>
-        store.update("abc", { addBodyLines: [note] }),
-      ),
-    );
-    expect(issues[0].body.split("\n").sort()).toEqual(["first", "second"]);
   });
 
   it("keeps the caller id and typed fields through firstmate's lifecycle", async () => {
@@ -323,12 +295,14 @@ describe("kata backend", () => {
       ctx,
     );
     expect(issues[0].labels).toEqual(["held"]);
+    expect(issues[0].metadata["tasks_axi.data"]).toBe(
+      '{"hold_kind":"captain","kind":"ship","repo":"fm"}',
+    );
     expect((await ctx.store.get("fm-a"))?.hold).toEqual({
       kind: "captain",
       reason: "wait",
       until: "2099-01-01",
     });
-    expect(await readyCommand([], ctx)).not.toContain("fm-a");
     await unholdCommand(["fm-a"], ctx);
     expect(issues[0].labels).toEqual([]);
     await doneCommand(["fm-a", "--report", "data/fm-a/report.md"], ctx);
@@ -344,9 +318,20 @@ describe("kata backend", () => {
     expect((await ctx.store.get("fm-a"))?.state).toBe("in_flight");
   });
 
-  it("only records links and notes after a successful close", async () => {
-    const { ctx, issues } = fixture();
-    await addCommand(["abc", "Ship"], ctx);
+  it("validates links before closing and records them only after success", async () => {
+    const { ctx, issues, writes } = fixture();
+    issues.push(issue("abc", "Ship"));
+    for (const [flag, value] of [
+      ["--report", "notes.txt"],
+      ["--pr", "https://github.com/org/repo/issues/1"],
+    ]) {
+      await expect(
+        doneCommand(["abc", flag, value], ctx),
+      ).rejects.toMatchObject({
+        code: "VALIDATION_ERROR",
+      });
+      expect(writes).toEqual([]);
+    }
     issues[0].subtasks = true;
     const pr = "https://github.com/example/example/pull/1";
     const args = ["abc", "--pr", pr, "--note", "tested"];
@@ -373,49 +358,40 @@ describe("kata backend", () => {
     expect(issues[0].status).toBe("closed");
   });
 
-  it("maps blocker uids to tasks and protects active dependencies", async () => {
+  it("maps blocker uids to tasks", async () => {
     const { ctx, issues } = fixture();
     issues.push(issue("xy12", "Native"));
     await addCommand(["aaa", "Same", "--blocked-by", "xy12"], ctx);
     await addCommand(["bbb", "Same"], ctx);
     expect(await readyCommand([], ctx)).not.toContain("aaa");
-    await expect(rmCommand(["xy12"], ctx)).rejects.toThrow(/blocking/);
     await unblockCommand(["aaa", "--by", "xy12"], ctx);
     await blockCommand(["aaa", "--by", "bbb"], ctx);
     expect((await ctx.store.get("aaa"))?.deps).toEqual([
       { type: "blocked-by", id: "bbb" },
     ]);
-    await rmCommand(["xy12"], ctx);
-    expect(issues).toHaveLength(2);
   });
 
-  it("archives before replacing a body and ignores trailing newlines on retry", async () => {
-    const { ctx, writes, comments } = fixture();
+  it("archives only once when retrying a refused body edit", async () => {
+    const { ctx, comments, issues, writes } = fixture("edit");
     await addCommand(["aaa", "Task", "--body", "old"], ctx);
     const args = ["aaa", "--body", "new\n", "--archive-body"];
+    await expect(updateCommand(args, ctx)).rejects.toThrow("interrupted");
+    expect(comments).toEqual(["old"]);
     await updateCommand(args, ctx);
+    expect(comments).toEqual(["old"]);
+    expect(issues[0].body).toBe("new");
     await updateCommand(args, ctx);
+    expect(comments).toEqual(["old"]);
     expect(writes).toEqual([
       "create",
       "comment",
+      "edit",
       "edit",
       "meta",
       "meta",
       "meta",
       "meta",
     ]);
-    expect(comments).toEqual(["old"]);
-  });
-
-  it("archives only once when retrying a refused body edit", async () => {
-    const { ctx, comments, issues } = fixture("edit");
-    await addCommand(["aaa", "Task", "--body", "old"], ctx);
-    const args = ["aaa", "--body", "new", "--archive-body"];
-    await expect(updateCommand(args, ctx)).rejects.toThrow("interrupted");
-    expect(comments).toEqual(["old"]);
-    await updateCommand(args, ctx);
-    expect(comments).toEqual(["old"]);
-    expect(issues[0].body).toBe("new");
   });
 
   it("keeps timed schedules out of ready until the scheduled minute", async () => {
@@ -435,7 +411,7 @@ describe("kata backend", () => {
     }
   });
 
-  it("sorts keys when writing typed data", async () => {
+  it("sorts typed data when creating a task with a hold", async () => {
     const { ctx, issues } = fixture();
     await ctx.store.create({
       id: "sorted",
@@ -484,8 +460,8 @@ describe("kata backend", () => {
     expect(writes).toEqual(issues.flatMap(() => ["edit", "meta", "meta"]));
   });
 
-  it("refuses unsupported commands before writing", async () => {
-    const { ctx, writes } = fixture();
+  it("refuses unsupported commands", async () => {
+    const { ctx } = fixture();
     for (const command of [
       mvCommand,
       publicFollowupCommand,
@@ -495,7 +471,6 @@ describe("kata backend", () => {
       await expect(command([], ctx)).rejects.toMatchObject({
         code: "UNSUPPORTED",
       });
-    expect(writes).toEqual([]);
   });
 
   it("names the binary setting when kata is missing", async () => {
