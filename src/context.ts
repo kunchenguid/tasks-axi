@@ -1,10 +1,6 @@
 import { KataStore } from "./backends/kata.js";
 import { MarkdownStore } from "./backends/markdown.js";
-import {
-  type ConfigOverrides,
-  type ResolvedConfig,
-  resolveConfig,
-} from "./config.js";
+import { type ConfigOverrides, type ResolvedConfig, resolveConfig } from "./config.js";
 import { AxiError } from "./errors.js";
 import type { Store } from "./store.js";
 import type { SuggestionGlobals } from "./suggestions.js";
@@ -26,7 +22,7 @@ export function resolveTasksContext(
 ): TasksContext {
   const config = resolveConfig(overrides);
 
-  if (config.backend !== "markdown" && config.backend !== "kata") {
+  if (config.backend !== "markdown" && !config.kata) {
     throw new AxiError(
       `Unsupported backend "${config.backend}"`,
       "UNSUPPORTED",
@@ -34,13 +30,12 @@ export function resolveTasksContext(
     );
   }
 
-  const store =
-    config.backend === "kata"
-      ? new KataStore(config.kata)
-      : new MarkdownStore({
-          path: config.path,
-          ...(config.archivePath ? { archivePath: config.archivePath } : {}),
-        });
+  const store = config.kata
+    ? new KataStore(config.kata)
+    : new MarkdownStore({
+        path: config.path,
+        ...(config.archivePath ? { archivePath: config.archivePath } : {}),
+      });
   return {
     store,
     config,

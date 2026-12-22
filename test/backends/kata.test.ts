@@ -435,15 +435,17 @@ describe("kata backend", () => {
     }
   });
 
-  it("sorts nested metadata keys when writing typed data", async () => {
+  it("sorts keys when writing typed data", async () => {
     const { ctx, issues } = fixture();
     await ctx.store.create({
       id: "sorted",
       title: "Sorted",
-      meta: { z: { b: 2, a: 1 }, a: true },
+      kind: "ship",
+      repo: "fm",
+      hold: { reason: "wait", kind: "captain" },
     });
     expect(issues[0].metadata["tasks_axi.data"]).toBe(
-      '{"meta":{"a":true,"z":{"a":1,"b":2}}}',
+      '{"hold_kind":"captain","kind":"ship","repo":"fm"}',
     );
   });
 

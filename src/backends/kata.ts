@@ -1,7 +1,7 @@
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { withLock } from "./lock.js";
-import { spawnSync } from "node:child_process";
+import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import type { KataConfig } from "../config.js";
 import { currentLocalDate, isHoldActive } from "../derive.js";
 import { AxiError, notFound, unsupported } from "../errors.js";
@@ -27,6 +27,12 @@ import {
   requireNoActiveDependents,
 } from "./markdown.js";
 import { deriveLinks, leadingKind } from "./markdown-grammar.js";
+
+const ERROR_CODES: Record<string, string> = {
+  validation: "VALIDATION_ERROR",
+  not_found: "NOT_FOUND",
+  conflict: "CONFLICT",
+};
 
 function mutate<T>(fn: () => T) {
   return withLock(join(tmpdir(), "tasks-axi-kata"), fn, { timeoutMs: 30_000 });
@@ -66,10 +72,7 @@ type Runner = (
   bin: string,
   args: string[],
   input?: string,
-) => {
-  stdout: string;
-  stderr: string;
-  status: number | null;
+) => Pick<SpawnSyncReturns<string>, "stdout" | "stderr" | "status"> & {
   error?: NodeJS.ErrnoException;
 };
 const run: Runner = (bin, args, input) =>
@@ -82,8 +85,8 @@ function taskId(issue: Issue) {
   );
 }
 
-function data({ kind, repo, hold, meta }: Task) {
-  return JSON.stringify(sortCanonical({ kind, repo, hold_kind: hold?.kind, meta }));
+function data({ kind, repo, hold }: Task) {
+  return JSON.stringify(sortCanonical({ kind, repo, hold_kind: hold?.kind }));
 }
 
 function issueState(issue: Issue): State {
@@ -135,7 +138,6 @@ function projectIssue(issue: Issue, ids: Map<string, string>): Row {
     state: issueState(issue),
     kind: fields.kind ?? leadingKind(issue.title),
     repo: fields.repo,
-    meta: fields.meta,
     hold: managed,
     priority: issue.priority,
     created: currentLocalDate(new Date(issue.created_at)),
@@ -155,7 +157,7 @@ function projectIssue(issue: Issue, ids: Map<string, string>): Row {
         kind: "external",
       };
   }
-  if (m.someday === true || m.someday === "true")
+  if (m.someday === true)
     native ??= { reason: "someday in kata", kind: "parked" };
   const scheduled = m.scheduled_on;
   const timed = typeof scheduled === "string" && scheduled.includes("T");
@@ -190,14 +192,9 @@ function find(rows: Row[], id: string) {
   return row;
 }
 
-function blocker(rows: Row[], dep: Dep) {
-  if (dep.type !== "blocked-by") throw unsupported(dep.type, "kata");
-  return find(rows, dep.id).ref;
-}
-
 export class KataStore implements Store {
   constructor(
-    private config: KataConfig = {},
+    private config: KataConfig,
     private runner: Runner = run,
   ) {}
 
@@ -216,7 +213,7 @@ export class KataStore implements Store {
   }
 
   private call(args: string[], input?: string) {
-    const { bin = "kata", project, workspace } = this.config;
+    const { bin, project, workspace } = this.config;
     const result = this.runner(
       bin,
       [
@@ -244,13 +241,7 @@ export class KataStore implements Store {
     if (result.status !== 0 || error)
       throw new AxiError(
         error?.message || "kata failed without an error message",
-        error?.kind === "validation"
-          ? "VALIDATION_ERROR"
-          : error?.kind === "not_found"
-            ? "NOT_FOUND"
-            : error?.kind === "conflict"
-              ? "CONFLICT"
-              : "UNKNOWN",
+        ERROR_CODES[error?.kind] ?? "UNKNOWN",
         error?.hint ? [error.hint] : [],
       );
     return response;
@@ -296,7 +287,7 @@ export class KataStore implements Store {
 
   async create(input: TaskInput) {
     return mutate(() => {
-      if (input.kind === "public-followup" || input.public_followup)
+      if (input.kind === PUBLIC_FOLLOWUP_KIND)
         throw unsupported("public-followup", "kata");
       const rows = this.rows();
       if (rows.some((r) => r.task.id === input.id))
@@ -304,7 +295,7 @@ export class KataStore implements Store {
       const task: Task = {
         ...input,
         kind: input.kind ?? leadingKind(input.title),
-        created: input.created ?? currentLocalDate(),
+        created: currentLocalDate(),
         state: input.state ?? "queued",
         deps: input.deps ?? [],
         links: [],
@@ -327,7 +318,7 @@ export class KataStore implements Store {
         args.push("--priority", String(task.priority));
       if (task.body) args.push("--body-stdin");
       for (const dep of task.deps)
-        args.push("--blocked-by", blocker(rows, dep));
+        args.push("--blocked-by", find(rows, dep.id).ref);
       this.call([...args, "--", task.title], task.body);
       return task;
     });
@@ -357,11 +348,12 @@ export class KataStore implements Store {
       ...patch,
       body: patch.body?.replace(/[\r\n]+$/, ""),
     });
+    const body = before.body === task.body ? undefined : (task.body ?? "");
     const args = ["edit"];
     if (before.title !== task.title) args.push("--title", task.title);
     if (before.priority !== task.priority)
       args.push("--priority", String(task.priority));
-    if (before.body !== task.body) {
+    if (body !== undefined) {
       if (patch.archiveBody && before.body) {
         const comments: { body: string }[] = this.call(["show", "--", ref]).comments;
         if (!comments.some((comment) => comment.body === before.body)) {
@@ -371,11 +363,7 @@ export class KataStore implements Store {
       }
       args.push("--body-stdin");
     }
-    if (args.length > 1)
-      this.call(
-        [...args, "--", ref],
-        before.body !== task.body ? (task.body ?? "") : undefined,
-      );
+    if (args.length > 1) this.call([...args, "--", ref], body);
     this.meta(ref, "data", data(task));
     this.meta(ref, "hold_until", task.hold?.until);
     if (!!managed !== !!task.hold)
@@ -388,9 +376,7 @@ export class KataStore implements Store {
   }
 
   async update(id: string, patch: TaskPatch) {
-    return mutate(() => {
-      return this.write(find(this.rows(), id), patch);
-    });
+    return mutate(() => this.write(find(this.rows(), id), patch));
   }
 
   async transition(id: string, to: State, opts: TransitionOpts = {}) {
@@ -416,7 +402,7 @@ export class KataStore implements Store {
           ]);
         }
         task.state = "done";
-        task.closed ??= opts.date ?? currentLocalDate();
+        task.closed ??= currentLocalDate();
         return this.write(row, patch).task;
       }
       if (task.state !== to) this.meta(ref, "state", to);
@@ -448,29 +434,22 @@ export class KataStore implements Store {
   }
 
   private edge(id: string, dep: Dep, add: boolean) {
-    const rows = this.rows(),
-      { task, ref } = find(rows, id);
-    if (task.deps.some((d) => d.id === dep.id) === add) return false;
-    this.call([
-      "edit",
-      add ? "--blocked-by" : "--remove-blocked-by",
-      blocker(rows, dep),
-      "--",
-      ref,
-    ]);
-    return true;
+    return mutate(() => {
+      const rows = this.rows(),
+        { task, ref } = find(rows, id);
+      if (task.deps.some((d) => d.id === dep.id) === add) return false;
+      const flag = add ? "--blocked-by" : "--remove-blocked-by";
+      this.call(["edit", flag, find(rows, dep.id).ref, "--", ref]);
+      return true;
+    });
   }
 
   async addDep(id: string, dep: Dep) {
-    return mutate(() => {
-      return this.edge(id, dep, true);
-    });
+    return this.edge(id, dep, true);
   }
 
   async removeDep(id: string, dep: Dep) {
-    return mutate(() => {
-      return this.edge(id, dep, false);
-    });
+    return this.edge(id, dep, false);
   }
 
   async updatePublicFollowup(): Promise<Task> {

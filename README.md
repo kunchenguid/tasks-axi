@@ -235,27 +235,16 @@ With `backend = "kata"`, the same commands manage the issues of one local [Kata]
 It runs the `kata` CLI (tested with v0.27.0), so install kata and create the project with `kata init` first.
 Existing `backlog.md` tasks are not imported.
 
-- **Every issue in the project is a task**, including ones filed directly in kata; any closed issue, whatever the reason, is Done.
+- **Every issue in the project is a task**, including ones filed directly in kata; any closed issue is Done.
   A task created by tasks-axi keeps the id you gave it; any other issue uses its kata short id, such as `x7k2`.
-- **`done` closes the issue as done.** The close message holds the task id, PR, report, and note.
-  Its evidence is the PR when you pass `--pr`; otherwise it is that message, recorded as `external`, which claims no test or review.
-  The PR and report are also added to the title and the note to the body.
+- **`done` closes the issue as done**, with the PR as evidence, or without `--pr` an `external` note that claims no test or review.
   If kata refuses to close the issue, for example because it has open subtasks, or `--pr` or `--report` is invalid, nothing changes.
-  `kata reopen` returns a finished task to its earlier state (In flight if it had been started), while `tasks-axi reopen` always returns it to Queued.
-- **`ready` also follows kata's own blockers and dates.** Besides `blocked-by` tasks and holds, a task stays out of `ready` while it has an open blocker in another kata project, is marked `someday`, or is scheduled for a future date or time.
-  These appear as holds, but `unhold` refuses to clear them; change them in kata.
-  Issue owners are ignored, so an issue someone has claimed in kata can still be `ready`.
-- **`kata ready` does not know about tasks-axi state.** It can still list tasks that are in flight or held here.
-  `hold` adds a `held` label in kata, but adding that label by hand does not hold a task.
-- **`mv`, `prune`, `render`, and `public-followup` are unsupported** and fail with `UNSUPPORTED`.
-  `done` therefore never prunes, and Done tasks stay in the project.
-- **Simultaneous tasks-axi writes take turns.** The lock covers tasks-axi commands on one machine that share a temp directory (`TMPDIR`), whichever project they use.
-  It does not cover edits made directly in kata or from another machine, so avoid changing the same task both ways at once.
-  A command that waits 30 seconds fails with `LOCKED`.
+  `kata reopen` returns a finished task to its earlier state, while `tasks-axi reopen` always returns it to Queued.
+- **`ready` also follows kata's own blockers and dates.** A task with an open blocker in another kata project, marked `someday`, or scheduled for a future date or time shows as held; change that in kata, because `unhold` refuses to.
+- **`rm` soft-deletes the issue**, which `kata restore` undoes. It also refuses a task that blocks an open issue in another kata project.
+- **`update --archive-body`** saves the replaced body as a kata comment.
+- **`mv`, `prune`, `render`, and `public-followup`** fail with `UNSUPPORTED`, and `done` never prunes.
 - **Bad `tasks_axi.*` metadata stops every command.** If two issues share a task id, or `tasks_axi.id`, `tasks_axi.state`, `tasks_axi.data` (including a `public-followup` kind), or a hold's `tasks_axi.hold_until` is invalid, the error names the issue; fix it with `kata meta set`.
-
-`update --archive-body` saves the replaced body as a kata comment, and `rm` soft-deletes the issue, which `kata restore` undoes.
-`rm` also refuses a task that blocks an open issue in another kata project; unlink that issue in kata first.
 
 ## Configuration
 

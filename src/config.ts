@@ -15,8 +15,7 @@ import { AxiError } from "./errors.js";
 
 /** An unset `project` or `workspace` leaves kata to use the current directory's project. */
 export interface KataConfig {
-  /** The kata executable. Defaults to `kata`. */
-  bin?: string;
+  bin: string;
   project?: string;
   workspace?: string;
 }
@@ -40,7 +39,7 @@ export interface ConfigOverrides {
 }
 
 interface TomlConfig {
-  kata?: KataConfig;
+  kata?: Partial<KataConfig>;
   backend?: string;
   markdown?: {
     path?: string;
@@ -135,7 +134,10 @@ function stripTomlComment(raw: string): string {
   return raw;
 }
 
-function configKeySource(table: ConfigTable, key: string): string | undefined {
+function configKeySource(
+  table: ConfigTable,
+  key: string,
+): string | undefined {
   if (table === "kata" && ["bin", "project", "workspace"].includes(key))
     return `kata.${key}`;
   if (table === "root" && key === "backend") return "backend";
@@ -256,9 +258,8 @@ export function resolveConfig(overrides: ConfigOverrides = {}): ResolvedConfig {
   const config: ResolvedConfig = { backend, path, doneKeep };
   if (backend === "kata") {
     config.kata = { bin: "kata", ...homeToml.kata, ...projectToml.kata };
-    validatePathValue(config.kata.bin, "kata.bin");
-    validatePathValue(config.kata.project, "kata.project");
-    validatePathValue(config.kata.workspace, "kata.workspace");
+    for (const [key, value] of Object.entries(config.kata))
+      validatePathValue(value, `kata.${key}`);
   }
   if (archive) {
     config.archivePath = isAbsolute(archive) ? archive : resolve(cwd, archive);
