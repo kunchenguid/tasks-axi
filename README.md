@@ -246,10 +246,10 @@ Existing `backlog.md` tasks are not imported.
 - **`update --archive-body`** saves the replaced body as a kata comment.
 - **`mv` to or from kata copies every task, then removes the originals.** If a step fails and no original has been removed, `mv` removes the copies and names any it could not remove. If one has, or `mv` cannot tell, it keeps the copies and lists the ids that may still be in the source.
   It refuses dependency cycles and, when moving into kata, Done tasks, public follow-ups, and dependencies other than `blocked-by`.
-  Moving out of kata does not copy comments (including bodies saved by `update --archive-body`), labels or parent links. Comments stay on the soft-deleted issue. Avoid `kata restore` while the task lives in another home. Moving it back could create duplicate ids.
-  Use `--to-root` for a kata home. `--to` always writes markdown.
-  A direct `kata edit` bypasses the lock that protects edits during a move.
-  If creation fails, check the destination for every requested id. Kata may have created a copy before reporting the failure.
+  Moving out of kata does not copy comments (including bodies saved by `update --archive-body`), labels or parent links. Comments stay on the soft-deleted issue. Do not `kata restore` it while the task exists elsewhere: that makes a second copy, and if the task has moved back to the same project, the duplicate id stops every command.
+  To move into a kata home, use `--to-root`; `--to` always writes markdown.
+  `mv` does not remove an original that was edited during the move, but it can miss a direct `kata edit`, which ignores the tasks-axi lock.
+  If creating a copy in kata fails, kata may have made it anyway, so check the destination for every id before running `mv` again.
 - **`prune`, `render`, and `public-followup`** fail with `UNSUPPORTED`, and `done` never prunes.
 - **Bad `tasks_axi.*` metadata stops every command.** If two issues share a task id, or `tasks_axi.id`, `tasks_axi.state`, `tasks_axi.data` (including a `public-followup` kind), or a hold's `tasks_axi.hold_until` is invalid, the error names the issue; fix it with `kata meta set`.
 

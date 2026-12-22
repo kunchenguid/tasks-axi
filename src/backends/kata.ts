@@ -494,7 +494,9 @@ export class KataStore implements Store {
       const rows = this.rows(),
         { task, ref, blocks } = find(rows, id);
       if (expected && !isDeepStrictEqual(task, expected))
-        throw new AxiError(`Task "${id}" changed during the move`, "CONFLICT");
+        throw new AxiError(`Task "${id}" changed during the move`, "CONFLICT", [
+          "No tasks were moved; check the task, then run `mv` again",
+        ]);
       requireNoActiveDependents(
         rows.map((r) => r.task),
         id,

@@ -104,12 +104,14 @@ Between markdown files the move is atomic. With kata on either side, every task 
 copied before any original is removed.
 Moving out of kata does not copy comments (including bodies saved by
 update --archive-body), labels or parent links. Comments stay on the soft-deleted
-issue. Avoid kata restore while the task lives in another home. Moving it back
-could create duplicate ids.
-Use --to-root for a kata home. --to always writes markdown.
-A direct kata edit bypasses the lock that protects edits during a move.
-If creation fails, check the destination for every requested id. Kata may have
-created a copy before reporting the failure.
+issue. Do not kata restore it while the task exists elsewhere: that makes a second
+copy, and if the task has moved back to the same project, the duplicate id stops
+every command.
+To move into a kata home, use --to-root; --to always writes markdown.
+mv does not remove an original that was edited during the move, but it can miss a
+direct kata edit, which ignores the tasks-axi lock.
+If creating a copy in kata fails, kata may have made it anyway, so check the
+destination for every id before running mv again.
 Pass a whole connected set (a blocker and its dependents) to move it together;
 their blocked-by links and reason strings are preserved byte-exact.
 Duplicate ids are ignored after their first occurrence.
@@ -765,7 +767,7 @@ async function copyTasks(
         `Task "${id}" already exists in the destination backlog`,
         "CONFLICT",
         [
-          "No tasks were moved. Check whether both homes use the same kata project. An interrupted move may have left a copy. Compare the tasks before removing either",
+          "No tasks were moved; if both homes use the same kata project, choose another destination. Otherwise an interrupted move may have left this copy, so compare the two before removing either",
         ],
       );
   }
@@ -814,7 +816,7 @@ async function copyTasks(
     pending.delete(task.id);
   }
 
-  // Tasks now in both stores, blockers first.
+  // Destination copies of the tasks now in both stores, blockers first.
   const copies: Task[] = [];
   const remainingIds = () => copies.map((task) => task.id).join(", ");
   let removing: string | undefined;
@@ -854,7 +856,7 @@ async function copyTasks(
         `Move partially completed; every task is in the destination, but these may still be in the source: ${remainingIds()}`,
         "CONFLICT",
         [
-          "Compare each remaining original with its copy and carry newer edits to the destination. Remove the originals with `tasks-axi rm`, last listed first. Do not retry the move",
+          "Compare any still in the source with their copies and carry newer edits to the destination. Then remove the originals with `tasks-axi rm`, last listed first; do not run `mv` again",
           `Source removal failed: ${String(error)}`,
         ],
       );

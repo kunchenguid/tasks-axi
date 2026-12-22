@@ -636,7 +636,9 @@ export class MarkdownStore implements Store {
       if (!found) throw new AxiError(`Task "${id}" not found`, "NOT_FOUND");
       const task = found.entry.task;
       if (expected && !isDeepStrictEqual(task, expected))
-        throw new AxiError(`Task "${id}" changed during the move`, "CONFLICT");
+        throw new AxiError(`Task "${id}" changed during the move`, "CONFLICT", [
+          "No tasks were moved; check the task, then run `mv` again",
+        ]);
       if (
         isPublicFollowupTask(task) &&
         task.public_followup &&
@@ -1267,7 +1269,7 @@ export function requireNoSplitDeps(
         [
           ...(dep.type === "blocked-by"
             ? [
-                `If "${dep.id}" is Done, run \`tasks-axi unblock ${id} --by ${dep.id}\`, then retry the move`,
+                `No tasks were moved; if "${dep.id}" is Done, run \`tasks-axi unblock ${id} --by ${dep.id}\`, then run \`mv\` again`,
               ]
             : []),
           `Add "${dep.id}" to the same \`mv\`, or move it to the destination first`,
