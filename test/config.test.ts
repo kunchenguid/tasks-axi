@@ -61,9 +61,9 @@ describe("parseConfigToml", () => {
   });
 
   it("rejects a non-numeric done_keep value", () => {
-    expect(() =>
-      parseConfigToml("[markdown]\ndone_keep = many\n"),
-    ).toThrow(/done_keep/);
+    expect(() => parseConfigToml("[markdown]\ndone_keep = many\n")).toThrow(
+      /done_keep/,
+    );
   });
 
   it("rejects malformed assignments in the top-level scope", () => {
@@ -153,14 +153,11 @@ describe("resolveConfig", () => {
     );
   });
 
-  it.each(["", "   "])(
-    "rejects an empty TASKS_AXI_FILE value %#",
-    (value) => {
-      expect(() =>
-        resolveConfig({ cwd: dir, home, env: { TASKS_AXI_FILE: value } }),
-      ).toThrow(/TASKS_AXI_FILE/);
-    },
-  );
+  it.each(["", "   "])("rejects an empty TASKS_AXI_FILE value %#", (value) => {
+    expect(() =>
+      resolveConfig({ cwd: dir, home, env: { TASKS_AXI_FILE: value } }),
+    ).toThrow(/TASKS_AXI_FILE/);
+  });
 
   it.each(["", "   "])(
     "rejects an empty markdown path from toml %#",
@@ -174,4 +171,27 @@ describe("resolveConfig", () => {
       );
     },
   );
+});
+
+it("merges kata settings per key and defaults to the kata executable", () => {
+  writeFileSync(
+    join(dir, ".tasks.toml"),
+    'backend = "kata"\n[kata]\nproject = "firstmate"',
+  );
+  const options = { cwd: dir, home, env: {} };
+  expect(resolveConfig(options).kata).toEqual({
+    bin: "kata",
+    project: "firstmate",
+  });
+  mkdirSync(join(home, ".tasks-axi"));
+  writeFileSync(
+    join(home, ".tasks-axi", "config.toml"),
+    '[kata]\nbin = "wrapper"\nproject = "other"\nworkspace = "local"',
+  );
+  expect(resolveConfig(options).kata).toEqual({
+    bin: "wrapper",
+    project: "firstmate",
+    workspace: "local",
+  });
+  expect(() => parseConfigToml("[kata]\nbin = 1")).toThrow(/kata.bin/);
 });

@@ -14,7 +14,7 @@ import {
   publicFollowupsByDeliveryState,
   readyPublicFollowups,
 } from "../derive.js";
-import { AxiError, notFound } from "../errors.js";
+import { AxiError, notFound, unsupported } from "../errors.js";
 import { formatCountLine } from "../format.js";
 import type { Task } from "../model.js";
 import {
@@ -103,6 +103,8 @@ export async function publicFollowupCommand(
   rawArgs: string[],
   context?: TasksContext,
 ): Promise<string> {
+  const caps = requireCtx(context).store.capabilities();
+  if (!caps.publicFollowups) throw unsupported("public-followup", caps.backend);
   const [command, ...args] = rawArgs;
   switch (command) {
     case "add":
