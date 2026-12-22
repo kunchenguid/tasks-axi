@@ -246,6 +246,7 @@ Existing `backlog.md` tasks are not imported.
 - **`update --archive-body`** saves the replaced body as a kata comment.
 - **`mv` to or from kata copies every task, then removes the originals.** If a step fails and no original has been removed, `mv` removes the copies and names any it could not remove. If one has, or `mv` cannot tell, it keeps the copies and lists the ids that may still be in the source.
   It refuses dependency cycles and, when moving into kata, Done tasks, public follow-ups, and dependencies other than `blocked-by`.
+  When moving out of kata, it also refuses open tasks held by kata (someday, scheduled, or blocked by another project) and tasks that block an open issue in another project.
   Moving out of kata does not copy comments (including bodies saved by `update --archive-body`), labels or parent links. Comments stay on the soft-deleted issue. Do not `kata restore` it while the task exists elsewhere: that makes a second copy, and if the task has moved back to the same project, the duplicate id stops every command.
   To move into a kata home, use `--to-root`; `--to` always writes markdown.
   `mv` does not remove an original that was edited during the move, but it can miss a direct `kata edit`, which ignores the tasks-axi lock.

@@ -60,6 +60,13 @@ describe("kata backend", () => {
     );
   });
 
+  it("returns the committed task when readback fails", async () => {
+    const { ctx, issues } = fixture("list", 2);
+    const input = { id: "abc", title: "Begin" };
+    await expect(ctx.store.create(input)).resolves.toMatchObject(input);
+    expect(issues).toHaveLength(1);
+  });
+
   it("drops the old reason when a blocker is removed and added again", async () => {
     const { ctx, issues } = fixture();
     const dep = { type: "blocked-by" as const, id: "abc" };

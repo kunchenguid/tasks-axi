@@ -1130,7 +1130,9 @@ describe("state commands", () => {
             ? /still be in the source: cert-cleanup$/
             : step === "rollback"
               ? /could not be undone.*: cert-cleanup$/
-              : /interrupted/,
+              : step === "second create"
+                ? /release-validation.*may exist in the destination.*No tasks were moved.*interrupted/
+                : /interrupted/,
         );
         expect(kata.issues).toHaveLength(
           step === "second delete" ? 2 : step === "rollback" ? 1 : 0,

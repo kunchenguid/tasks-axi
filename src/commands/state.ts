@@ -19,7 +19,6 @@ import {
 } from "../args.js";
 import { renderMutation, stateLabel, taskToJson } from "../confirm.js";
 import { resolveConfig } from "../config.js";
-import { KataStore } from "../backends/kata.js";
 import { createStore, requireCtx, type TasksContext } from "../context.js";
 import {
   blockedIds,
@@ -736,7 +735,7 @@ export async function mvCommand(
       ok: true,
       action: "mv",
       ...(single ? { id: ids[0] } : { ids }),
-      from: store instanceof KataStore ? store.cwd : config.path,
+      from: config.kataRoot ?? config.path,
       to: targetPath,
     },
     suggestions: getSuggestions({
@@ -821,17 +820,12 @@ async function copyTasks(
   const remainingIds = () => copies.map((task) => task.id).join(", ");
   let removing: string | undefined;
   try {
-    for (const task of ordered) {
+    for (const task of ordered)
       copies.push(await target.create(taskToInput(task)));
-    }
     const current = (await source.list({}, ids)).items;
     for (const task of ordered) {
-      if (
-        !isDeepStrictEqual(
-          task,
-          current.find((t) => t.id === task.id),
-        )
-      )
+      const original = current.find((t) => t.id === task.id);
+      if (!isDeepStrictEqual(task, original))
         throw new AxiError(
           `Task "${task.id}" was changed or removed in the source during the move`,
           "CONFLICT",
@@ -860,6 +854,7 @@ async function copyTasks(
           `Source removal failed: ${String(error)}`,
         ],
       );
+    const failed = removing ? undefined : ordered[copies.length];
     let rollbackError: unknown;
     for (let i = copies.length - 1; i >= 0; i--) {
       try {
@@ -869,8 +864,12 @@ async function copyTasks(
         rollbackError ??= failure;
       }
     }
-    if (copies.length)
+    if (copies.length) {
+      if (failed) copies.push(failed);
       throw partialMoveError(remainingIds(), error, rollbackError);
+    }
+    if (failed && error instanceof Error)
+      error.message = `Task "${failed.id}" may exist in the destination. No tasks were moved. ${error.message}`;
     throw error;
   }
 }

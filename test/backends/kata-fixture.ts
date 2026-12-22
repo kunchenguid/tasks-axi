@@ -48,6 +48,11 @@ export function fixture(failOnce?: string, occurrence = 1) {
         error: { kind: "validation", message, hint: "finish children" },
       }),
     });
+    if (!["list", "ready", "show"].includes(cmd)) writes.push(cmd);
+    if (cmd === failOnce && --occurrence === 0) {
+      failOnce = undefined;
+      return fail("interrupted");
+    }
     if (cmd === "list") {
       expect(args).toEqual([
         "list",
@@ -65,11 +70,6 @@ export function fixture(failOnce?: string, occurrence = 1) {
       return ok({ comments: comments.map((body) => ({ body })) });
     }
     if (cmd === "ready") return ok({ issues: ready });
-    writes.push(cmd);
-    if (cmd === failOnce && --occurrence === 0) {
-      failOnce = undefined;
-      return fail("interrupted");
-    }
     expect(args).toContain("--");
     const [ref, key, val] = args.slice(args.indexOf("--") + 1);
     const lookup = (id: string) => issues.find((i) => i.qualified_id === id)!;

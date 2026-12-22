@@ -22,6 +22,7 @@ export interface KataConfig {
 
 export interface ResolvedConfig {
   kata?: KataConfig;
+  kataRoot?: string;
   backend: string;
   /** Markdown backlog path (resolved to an absolute path). */
   path: string;
@@ -257,6 +258,7 @@ export function resolveConfig(overrides: ConfigOverrides = {}): ResolvedConfig {
 
   const config: ResolvedConfig = { backend, path, doneKeep };
   if (backend === "kata") {
+    config.kataRoot = cwd;
     config.kata = { bin: "kata", ...homeToml.kata, ...projectToml.kata };
     for (const [key, value] of Object.entries(config.kata))
       validatePathValue(value, `kata.${key}`);

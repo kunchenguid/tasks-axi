@@ -346,7 +346,7 @@ export class KataStore implements Store {
   }
 
   async create(input: TaskInput) {
-    return mutate(() => {
+    return mutate(async () => {
       if (input.kind === PUBLIC_FOLLOWUP_KIND)
         throw unsupported("public-followup", "kata");
       const rows = this.rows();
@@ -392,7 +392,7 @@ export class KataStore implements Store {
       for (const dep of task.deps)
         args.push("--blocked-by", find(rows, dep.id).ref);
       this.call([...args, "--", task.title], task.body);
-      return find(this.rows(), task.id).task;
+      return (await this.get(task.id).catch(() => null)) ?? task;
     });
   }
 
