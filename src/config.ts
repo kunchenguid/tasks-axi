@@ -256,6 +256,7 @@ export function resolveConfig(overrides: ConfigOverrides = {}): ResolvedConfig {
   const config: ResolvedConfig = { backend, path, doneKeep };
   if (backend === "kata") {
     config.kata = { bin: "kata", ...homeToml.kata, ...projectToml.kata };
+    validatePathValue(config.kata.bin, "kata.bin");
     validatePathValue(config.kata.project, "kata.project");
     validatePathValue(config.kata.workspace, "kata.workspace");
   }

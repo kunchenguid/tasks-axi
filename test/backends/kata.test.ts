@@ -1,7 +1,7 @@
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { withLock } from "../../src/backends/lock.js";
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { KataStore } from "../../src/backends/kata.js";
 import {
   addCommand,
@@ -332,7 +332,7 @@ describe("kata backend", () => {
     await unholdCommand(["fm-a"], ctx);
     expect(issues[0].labels).toEqual([]);
     await doneCommand(["fm-a", "--report", "data/fm-a/report.md"], ctx);
-    expect(issues[0].metadata["tasks_axi.state"]).toBe("queued");
+    expect(issues[0].metadata["tasks_axi.state"]).toBe("in_flight");
     expect(await ctx.store.get("fm-a")).toMatchObject({
       id: "fm-a",
       kind: "ship",
@@ -340,6 +340,8 @@ describe("kata backend", () => {
       state: "done",
       title: "Dispatch data/fm-a/report.md",
     });
+    issues[0].status = "open";
+    expect((await ctx.store.get("fm-a"))?.state).toBe("in_flight");
   });
 
   it("only records links and notes after a successful close", async () => {
@@ -414,6 +416,43 @@ describe("kata backend", () => {
     await updateCommand(args, ctx);
     expect(comments).toEqual(["old"]);
     expect(issues[0].body).toBe("new");
+  });
+
+  it("keeps timed schedules out of ready until the scheduled minute", async () => {
+    const { ctx, issues } = fixture();
+    const item = issue("later", "Later");
+    issues.push(item);
+    item.scheduled_on_date = "2026-06-01";
+    item.metadata.scheduled_on = "2026-06-01T23:59";
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(new Date("2026-06-01T23:58"));
+      expect(await readyCommand([], ctx)).toContain("count: 0");
+      vi.setSystemTime(new Date("2026-06-01T23:59"));
+      expect(await readyCommand([], ctx)).toContain("count: 1");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("sorts nested metadata keys when writing typed data", async () => {
+    const { ctx, issues } = fixture();
+    await ctx.store.create({
+      id: "sorted",
+      title: "Sorted",
+      meta: { z: { b: 2, a: 1 }, a: true },
+    });
+    expect(issues[0].metadata["tasks_axi.data"]).toBe(
+      '{"meta":{"a":true,"z":{"a":1,"b":2}}}',
+    );
+  });
+
+  it("derives leading kinds on create and for native issues", async () => {
+    const { ctx, issues } = fixture();
+    issues.push(issue("native", "SCOUT: investigate"));
+    expect(await ctx.store.create({ id: "new", title: "SCOUT: explore" }))
+      .toMatchObject({ kind: "scout" });
+    expect((await ctx.store.list({ kind: "scout" })).items).toHaveLength(2);
   });
 
   it("projects native gates without persisting them", async () => {

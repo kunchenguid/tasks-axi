@@ -1,6 +1,6 @@
 import { isAbsolute, resolve } from "node:path";
 import { existsSync, statSync } from "node:fs";
-import { MarkdownStore } from "../backends/markdown.js";
+import { doneMetadataPatch, MarkdownStore } from "../backends/markdown.js";
 import {
   parseNonNegativeIntegerFlag,
   requireNoUnknownFlags,
@@ -27,8 +27,6 @@ import type {
   Hold,
   HoldKind,
   Task,
-  TaskLink,
-  TaskPatch,
 } from "../model.js";
 import { HOLD_KINDS } from "../model.js";
 import { PUBLIC_FOLLOWUP_KIND } from "../public-followup.js";
@@ -259,20 +257,6 @@ async function pruneDone(
     archive: true,
   });
   return result.archived;
-}
-
-function doneMetadataPatch(
-  pr: string | undefined,
-  report: string | undefined,
-  note: string | undefined,
-): TaskPatch {
-  const patch: TaskPatch = {};
-  const addLinks: TaskLink[] = [];
-  if (pr !== undefined) addLinks.push({ kind: "pr", url: pr });
-  if (report !== undefined) addLinks.push({ kind: "report", url: report });
-  if (addLinks.length > 0) patch.addLinks = addLinks;
-  if (note !== undefined) patch.addBodyLines = [note];
-  return patch;
 }
 
 export async function reopenCommand(

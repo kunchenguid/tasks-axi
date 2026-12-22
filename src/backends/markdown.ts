@@ -69,7 +69,7 @@ const HEADERS: Record<State, string> = {
   queued: "## Queued",
   done: "## Done",
 };
-const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+export const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const DEP_REASON_EDGE_MARKER_RE =
   /(?:^|\s)(?:blocked-by|parent|discovered-from):\s/;
 
@@ -1174,6 +1174,20 @@ export function requireNoActiveDependents(tasks: Task[], id: string) {
       `Unblock them first, e.g. \`tasks-axi unblock ${dependents[0]} --by ${id}\``,
     ],
   );
+}
+
+export function doneMetadataPatch(
+  pr: string | undefined,
+  report: string | undefined,
+  note: string | undefined,
+): TaskPatch {
+  const patch: TaskPatch = {};
+  const addLinks: TaskLink[] = [];
+  if (pr !== undefined) addLinks.push({ kind: "pr", url: pr });
+  if (report !== undefined) addLinks.push({ kind: "report", url: report });
+  if (addLinks.length > 0) patch.addLinks = addLinks;
+  if (note !== undefined) patch.addBodyLines = [note];
+  return patch;
 }
 
 export function applyPatch(task: Task, patch: TaskPatch): TaskUpdateChange[] {

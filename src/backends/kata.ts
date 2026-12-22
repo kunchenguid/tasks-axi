@@ -16,15 +16,17 @@ import type {
   TransitionOpts,
 } from "../model.js";
 import { validateId } from "../id.js";
-import { PUBLIC_FOLLOWUP_KIND } from "../public-followup.js";
+import { PUBLIC_FOLLOWUP_KIND, sortCanonical } from "../public-followup.js";
 import type { Store } from "../store.js";
 import {
   applyPatch,
+  DATE_RE,
+  doneMetadataPatch,
   queryTasks,
   appendTitleLink,
   requireNoActiveDependents,
 } from "./markdown.js";
-import { deriveLinks } from "./markdown-grammar.js";
+import { deriveLinks, leadingKind } from "./markdown-grammar.js";
 
 function mutate<T>(fn: () => T) {
   return withLock(join(tmpdir(), "tasks-axi-kata"), fn, { timeoutMs: 30_000 });
@@ -81,7 +83,7 @@ function taskId(issue: Issue) {
 }
 
 function data({ kind, repo, hold, meta }: Task) {
-  return JSON.stringify({ kind, repo, hold_kind: hold?.kind, meta });
+  return JSON.stringify(sortCanonical({ kind, repo, hold_kind: hold?.kind, meta }));
 }
 
 function issueState(issue: Issue): State {
@@ -121,20 +123,17 @@ function projectIssue(issue: Issue, ids: Map<string, string>): Row {
         until: m["tasks_axi.hold_until"] as string | undefined,
       }
     : undefined;
-  if (
-    managed?.until !== undefined &&
-    !/^\d{4}-\d{2}-\d{2}$/.test(managed.until)
-  )
+  if (managed?.until !== undefined && !DATE_RE.test(managed.until))
     throw new AxiError(
       `Invalid tasks_axi.hold_until on ${issue.qualified_id}: expected YYYY-MM-DD`,
       "VALIDATION_ERROR",
     );
   const task: Task = {
-    id: taskId(issue),
+    id: ids.get(issue.uid)!,
     title: issue.title,
     body: issue.body || undefined,
     state: issueState(issue),
-    kind: fields.kind,
+    kind: fields.kind ?? leadingKind(issue.title),
     repo: fields.repo,
     meta: fields.meta,
     hold: managed,
@@ -158,11 +157,21 @@ function projectIssue(issue: Issue, ids: Map<string, string>): Row {
   }
   if (m.someday === true || m.someday === "true")
     native ??= { reason: "someday in kata", kind: "parked" };
-  if (issue.scheduled_on_date && issue.scheduled_on_date > currentLocalDate())
+  const scheduled = m.scheduled_on;
+  const timed = typeof scheduled === "string" && scheduled.includes("T");
+  // Timed holds expire on the next read. A date-only until would release them at midnight.
+  const future = timed
+    ? scheduled.endsWith("Z")
+      ? Date.parse(scheduled) > Date.now()
+      : scheduled > new Date().toLocaleString("sv-SE", {
+          timeZone: typeof m.timezone === "string" ? m.timezone : undefined,
+        }).replace(" ", "T")
+    : issue.scheduled_on_date && issue.scheduled_on_date > currentLocalDate();
+  if (future)
     native ??= {
       reason: "scheduled in kata",
       kind: "future",
-      until: issue.scheduled_on_date,
+      until: timed ? undefined : issue.scheduled_on_date,
     };
   if (native && task.state !== "done" && !isHoldActive(task))
     task.hold = native;
@@ -294,6 +303,7 @@ export class KataStore implements Store {
         throw new AxiError(`Task "${input.id}" already exists`, "CONFLICT");
       const task: Task = {
         ...input,
+        kind: input.kind ?? leadingKind(input.title),
         created: input.created ?? currentLocalDate(),
         state: input.state ?? "queued",
         deps: input.deps ?? [],
@@ -389,13 +399,7 @@ export class KataStore implements Store {
       const { task, ref } = row;
       if (to === "done") {
         const { pr, report, note } = opts;
-        const patch: TaskPatch = {
-          addLinks: [
-            ...(pr ? [{ kind: "pr" as const, url: pr }] : []),
-            ...(report ? [{ kind: "report" as const, url: report }] : []),
-          ],
-          addBodyLines: note ? [note] : [],
-        };
+        const patch = doneMetadataPatch(pr, report, note);
         applyPatch({ ...task }, patch);
         const message =
           "Marked done through the tasks-axi kata backend: " +
@@ -410,7 +414,6 @@ export class KataStore implements Store {
             "--",
             ref,
           ]);
-          this.meta(ref, "state", "queued");
         }
         task.state = "done";
         task.closed ??= opts.date ?? currentLocalDate();

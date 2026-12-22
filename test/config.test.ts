@@ -196,7 +196,7 @@ it("merges kata settings per key and defaults to the kata executable", () => {
   expect(() => parseConfigToml("[kata]\nbin = 1")).toThrow(/kata.bin/);
 });
 
-it.each(["project", "workspace"])("rejects blank kata.%s", (key) => {
+it.each(["bin", "project", "workspace"])("rejects blank kata.%s", (key) => {
   writeFileSync(
     join(dir, ".tasks.toml"),
     `backend = "kata"\n[kata]\n${key} = "  "`,
