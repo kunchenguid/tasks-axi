@@ -14,7 +14,6 @@ export function issue(id: string, title: string) {
     labels: [] as string[],
     blocks: [] as { uid: string; qualified_id: string; status: string }[],
     blocked_by: [] as { uid: string; qualified_id: string; status: string }[],
-    scheduled_on_date: "",
     subtasks: false,
   };
 }

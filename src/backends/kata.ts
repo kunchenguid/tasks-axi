@@ -224,7 +224,7 @@ function requireNoExternalDependents(
       [
         moving
           ? `No tasks were moved; unlink ${peer.qualified_id} in kata, then run \`mv\` again`
-          : `The task was not removed; unlink ${peer.qualified_id} in kata first`,
+          : `Unlink ${peer.qualified_id} in kata before removing this task`,
       ],
     );
 }
@@ -433,11 +433,7 @@ export class KataStore implements Store {
       args.push("--priority", String(task.priority));
     if (body !== undefined) {
       if (patch.archiveBody && before.body) {
-        const comments: { body: string }[] = this.call([
-          "show",
-          "--",
-          ref,
-        ]).comments;
+        const comments: { body: string }[] = this.call(["show", "--", ref]).comments;
         if (!comments.some((comment) => comment.body === before.body)) {
           this.call(["comment", "--body-stdin", "--", ref], before.body);
           changed.push("archive");
