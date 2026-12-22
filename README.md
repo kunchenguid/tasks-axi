@@ -240,7 +240,8 @@ Existing `backlog.md` tasks are not imported.
 - **`done` closes the issue as done.** The close message holds the task id, PR, report, and note.
   Its evidence is the PR when you pass `--pr`; otherwise it is that message, recorded as `external`, which claims no test or review.
   The PR and report are also added to the title and the note to the body.
-  If kata refuses to close the issue, for example because it has open subtasks, nothing changes.
+  If kata refuses to close the issue, for example because it has open subtasks, or `--pr` or `--report` is invalid, nothing changes.
+  A task finished with `done` and later reopened with `kata reopen` comes back as Queued.
 - **`ready` also follows kata's own blockers and dates.** Besides `blocked-by` tasks and holds, a task stays out of `ready` while it has an open blocker in another kata project, is marked `someday`, or is scheduled for a future date.
   These appear as holds, but `unhold` refuses to clear them; change them in kata.
   Issue owners are ignored, so an issue someone has claimed in kata can still be `ready`.
@@ -248,6 +249,10 @@ Existing `backlog.md` tasks are not imported.
   `hold` adds a `held` label in kata, but adding that label by hand does not hold a task.
 - **`mv`, `prune`, `render`, and `public-followup` are unsupported** and fail with `UNSUPPORTED`.
   `done` therefore never prunes, and Done tasks stay in the project.
+- **Simultaneous tasks-axi writes take turns.** The lock covers tasks-axi commands on one machine that share a temp directory (`TMPDIR`), whichever project they use.
+  It does not cover edits made directly in kata or from another machine, so avoid changing the same task both ways at once.
+  A command that waits 30 seconds fails with `LOCKED`.
+- **Bad `tasks_axi.*` metadata stops every command.** If two issues share a task id, or `tasks_axi.state` or `tasks_axi.data` is invalid, the error names the issue; fix it with `kata meta set`.
 
 `update --archive-body` saves the replaced body as a kata comment, and `rm` soft-deletes the issue, which `kata restore` undoes.
 

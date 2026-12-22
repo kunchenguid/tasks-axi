@@ -13,7 +13,7 @@ The CLI layer never knows which backend is active — it only talks to the `Stor
 - `src/model.ts` — the `Task` data model (report §5).
 - `src/pr-url.ts` — `isPrUrl`, the one canonical PR-URL seam (GitHub `/pull/<n>` on github.com, Forgejo `/pulls/<n>` on any lowercase DNS host) shared by prose link derivation, `--pr` validation, and public-followup `pr_url`; near-misses derive as `doc` links, never `pr`.
 - `src/derive.ts` - worker `blocked` / `ready` / active `held` and public delivery readiness are derived in the CLI from `list` + the dep graph + hold date gates, never Store methods, so every backend gets them for free.
-- `src/backends/markdown*.ts` — the default backend. `markdown.ts` also exports the patch, title-link, and active-dependent helpers that kata reuses.
+- `src/backends/markdown*.ts` — the default backend. `markdown.ts` also exports the query, patch, title-link, and active-dependent helpers that kata reuses.
 - `src/backends/kata.ts` — runs the `kata` CLI with `--json`. See "Kata backend invariants" below.
 - `src/public-followup.ts` - authoritative versioned schema, strict privacy-safe validation, canonical encoding, immutable-field checks, relation/event readiness, and terminal-state invariants for `kind=public-followup`; `src/commands/public-followup.ts` owns its dedicated CLI state machine.
 - `src/commands/*` — one file per verb group; `src/view.ts` owns the read-side TOON projection; `src/confirm.ts` owns the write-side output (the `ok:` confirmation line, the `--json` payload, and `renderMutation`, which assembles both).
@@ -45,7 +45,12 @@ The CLI layer never knows which backend is active — it only talks to the `Stor
 
 - **Every issue in the project is a task.** The id is `tasks_axi.id` metadata, else kata's `short_id`; a closed issue is Done, else `tasks_axi.state` decides.
 - **Native gates are read-only holds.** An open blocker outside the project, `someday`, or a future schedule is shown as a hold so `ready` agrees with kata. Never write one back as a tasks-axi hold; `unhold` on one is refused.
-- **`done` closes first**, then writes links and the note, so a refused close changes nothing.
+- **`done` validates links, then closes, then writes** links and the note, so an invalid link or a refused close changes nothing.
+  It also resets `tasks_axi.state` to `queued`, so a later `kata reopen` does not show the task in flight.
+- **`hold_reason` is written last.** It alone decides whether a hold exists, so a hold or unhold that fails partway can be retried.
+- **Every mutation reads and writes inside one `mutate` call**, which holds `<tmpdir>/tasks-axi-kata.lock` and waits up to 30 seconds for it.
+  The lock serializes tasks-axi processes on one machine and temp directory, across all projects; it cannot see edits made directly in kata.
+- **Invalid metadata fails closed.** Duplicate ids and a bad `tasks_axi.state` or `tasks_axi.data` are errors naming the issue, never defaults.
 - `public-followup`, `mv`, `prune`, and `render` are `UNSUPPORTED`; `done` does not prune.
 - CI has no kata: `test/backends/kata.test.ts` injects a fake runner. Try changes against real kata only with a temporary `KATA_HOME` and with `KATA_SERVER` and `KATA_AUTH_TOKEN` unset.
 
