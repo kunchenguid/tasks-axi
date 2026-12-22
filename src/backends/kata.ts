@@ -326,7 +326,7 @@ export class KataStore implements Store {
     for (const { task, native, scheduled, blocks } of rows) {
       if (!movingIds?.includes(task.id)) continue;
       const reason =
-        native?.reason ?? (scheduled ? "scheduled in kata" : undefined);
+        native?.reason ?? (scheduled ? "blocked and has a kata scheduled_on date that may have passed" : undefined);
       if (reason && task.state !== "done")
         throw new AxiError(
           `Cannot move "${task.id}" while it is ${reason}`,
