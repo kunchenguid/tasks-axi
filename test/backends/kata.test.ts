@@ -84,6 +84,10 @@ function fixture(failOnce?: string) {
         ]);
         return ok({ issues });
       }
+      if (cmd === "show") {
+        expect(args).toEqual(["show", "--", issues[0].qualified_id]);
+        return ok({ comments: comments.map((body) => ({ body })) });
+      }
       writes.push(cmd);
       if (cmd === failOnce) {
         failOnce = undefined;
@@ -399,6 +403,17 @@ describe("kata backend", () => {
       "meta",
     ]);
     expect(comments).toEqual(["old"]);
+  });
+
+  it("archives only once when retrying a refused body edit", async () => {
+    const { ctx, comments, issues } = fixture("edit");
+    await addCommand(["aaa", "Task", "--body", "old"], ctx);
+    const args = ["aaa", "--body", "new", "--archive-body"];
+    await expect(updateCommand(args, ctx)).rejects.toThrow("interrupted");
+    expect(comments).toEqual(["old"]);
+    await updateCommand(args, ctx);
+    expect(comments).toEqual(["old"]);
+    expect(issues[0].body).toBe("new");
   });
 
   it("projects native gates without persisting them", async () => {

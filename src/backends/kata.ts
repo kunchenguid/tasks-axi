@@ -353,8 +353,11 @@ export class KataStore implements Store {
       args.push("--priority", String(task.priority));
     if (before.body !== task.body) {
       if (patch.archiveBody && before.body) {
-        this.call(["comment", "--body-stdin", "--", ref], before.body);
-        changed.push("archive");
+        const comments: { body: string }[] = this.call(["show", "--", ref]).comments;
+        if (!comments.some((comment) => comment.body === before.body)) {
+          this.call(["comment", "--body-stdin", "--", ref], before.body);
+          changed.push("archive");
+        }
       }
       args.push("--body-stdin");
     }
