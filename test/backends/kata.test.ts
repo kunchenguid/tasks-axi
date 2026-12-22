@@ -1,7 +1,7 @@
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { withLock } from "../../src/backends/lock.js";
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect } from "vitest";
 import { KataStore } from "../../src/backends/kata.js";
 import {
   addCommand,
@@ -37,13 +37,13 @@ function issue(id: string, title: string) {
     labels: [] as string[],
     blocks: [] as { uid: string; qualified_id: string; status: string }[],
     blocked_by: [] as { uid: string; qualified_id: string; status: string }[],
-    scheduled_on_date: "",
     subtasks: false,
   };
 }
 
 function fixture(failOnce?: string) {
   const issues: ReturnType<typeof issue>[] = [];
+  const ready: ReturnType<typeof issue>[] = [];
   const writes: string[] = [];
   const comments: string[] = [];
   const store = new KataStore(
@@ -88,6 +88,7 @@ function fixture(failOnce?: string) {
         expect(args).toEqual(["show", "--", issues[0].qualified_id]);
         return ok({ comments: comments.map((body) => ({ body })) });
       }
+      if (cmd === "ready") return ok({ issues: ready });
       writes.push(cmd);
       if (cmd === failOnce) {
         failOnce = undefined;
@@ -166,6 +167,7 @@ function fixture(failOnce?: string) {
   return {
     ctx: { store, config: { backend: "kata", path: "unused", doneKeep: 10 } },
     issues,
+    ready,
     writes,
     comments,
   };
@@ -394,21 +396,28 @@ describe("kata backend", () => {
     ]);
   });
 
-  it("keeps timed schedules out of ready until the scheduled minute", async () => {
-    const { ctx, issues } = fixture();
+  it("uses kata ready for schedules and keeps open blockers as dependencies", async () => {
+    const { ctx, issues, ready } = fixture();
     const item = issue("later", "Later");
+    item.metadata.scheduled_on = "2026-12-22T05:00[Etc/GMT+12]";
     issues.push(item);
-    item.scheduled_on_date = "2026-06-01";
-    item.metadata.scheduled_on = "2026-06-01T23:59";
-    vi.useFakeTimers({ toFake: ["Date"] });
-    try {
-      vi.setSystemTime(new Date("2026-06-01T23:58"));
-      expect(await readyCommand([], ctx)).toContain("count: 0");
-      vi.setSystemTime(new Date("2026-06-01T23:59"));
-      expect(await readyCommand([], ctx)).toContain("count: 1");
-    } finally {
-      vi.useRealTimers();
-    }
+    expect((await ctx.store.get("later"))?.hold).toEqual({
+      reason: "scheduled in kata",
+      kind: "future",
+    });
+    expect(await readyCommand([], ctx)).toContain("count: 0");
+
+    ready.push(item);
+    expect(await readyCommand([], ctx)).toContain("count: 1");
+
+    ready.pop();
+    const blocker = issue("first", "First");
+    issues.push(blocker);
+    item.blocked_by.push(blocker);
+    expect(await ctx.store.get("later")).toMatchObject({
+      deps: [{ type: "blocked-by", id: "first" }],
+    });
+    expect((await ctx.store.get("later"))?.hold).toBeUndefined();
   });
 
   it("sorts typed data when creating a task with a hold", async () => {
@@ -446,7 +455,7 @@ describe("kata backend", () => {
       status: "open",
     });
     issues[1].metadata.someday = true;
-    issues[2].scheduled_on_date = "2099-01-01";
+    issues[2].metadata.scheduled_on = "2099-01-01";
     expect(await readyCommand([], ctx)).toContain("count: 0");
     for (const item of issues) {
       await expect(unholdCommand([item.short_id], ctx)).rejects.toThrow(

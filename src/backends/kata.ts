@@ -54,7 +54,6 @@ interface Issue extends Peer {
   closed_at?: string;
   blocks?: Peer[];
   blocked_by?: Peer[];
-  scheduled_on_date?: string;
 }
 
 // `managed` is the hold tasks-axi saved on the issue. `native` is a read-only
@@ -100,7 +99,11 @@ function issueState(issue: Issue): State {
   return state;
 }
 
-function projectIssue(issue: Issue, ids: Map<string, string>): Row {
+function projectIssue(
+  issue: Issue,
+  ids: Map<string, string>,
+  ready: Set<string>,
+): Row {
   const m = issue.metadata ?? {};
   let fields;
   try {
@@ -159,22 +162,13 @@ function projectIssue(issue: Issue, ids: Map<string, string>): Row {
   }
   if (m.someday === true)
     native ??= { reason: "someday in kata", kind: "parked" };
-  const scheduled = m.scheduled_on;
-  const timed = typeof scheduled === "string" && scheduled.includes("T");
-  // Timed holds expire on the next read. A date-only until would release them at midnight.
-  const future = timed
-    ? scheduled.endsWith("Z")
-      ? Date.parse(scheduled) > Date.now()
-      : scheduled > new Date().toLocaleString("sv-SE", {
-          timeZone: typeof m.timezone === "string" ? m.timezone : undefined,
-        }).replace(" ", "T")
-    : issue.scheduled_on_date && issue.scheduled_on_date > currentLocalDate();
-  if (future)
-    native ??= {
-      reason: "scheduled in kata",
-      kind: "future",
-      until: timed ? undefined : issue.scheduled_on_date,
-    };
+  if (
+    issue.status === "open" &&
+    m.scheduled_on &&
+    !ready.has(issue.uid) &&
+    !issue.blocked_by?.some((peer) => peer.status === "open")
+  )
+    native ??= { reason: "scheduled in kata", kind: "future" };
   if (native && task.state !== "done" && !isHoldActive(task))
     task.hold = native;
   return {
@@ -257,6 +251,8 @@ export class KataStore implements Store {
       "--sort",
       "oldest",
     ]).issues;
+    const readyIssues: Issue[] = this.call(["ready"]).issues;
+    const ready = new Set(readyIssues.map((issue) => issue.uid));
     const ids = new Map<string, string>();
     const refs = new Map<string, string>();
     for (const issue of issues) {
@@ -271,7 +267,7 @@ export class KataStore implements Store {
       ids.set(issue.uid, id);
       refs.set(id, issue.qualified_id);
     }
-    return issues.map((i) => projectIssue(i, ids));
+    return issues.map((i) => projectIssue(i, ids, ready));
   }
 
   async list(q: TaskQuery) {
