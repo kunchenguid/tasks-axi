@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { isAbsolute, resolve } from "node:path";
 import { existsSync, statSync } from "node:fs";
 import {
@@ -101,6 +102,8 @@ Move one or more tasks to a markdown backlog (--to), or to the store an existing
 directory is configured to use (--to-root).
 Between markdown files the move is atomic. With kata on either side, every task is
 copied before any original is removed.
+Kata comments (including bodies saved by update --archive-body), labels and parent
+links aren't copied. Comments stay on the soft-deleted source issue, which kata restore recovers.
 Pass a whole connected set (a blocker and its dependents) to move it together;
 their blocked-by links and reason strings are preserved byte-exact.
 Duplicate ids are ignored after their first occurrence.
@@ -701,25 +704,13 @@ export async function mvCommand(
     );
   }
 
-  const tasks: Task[] = [];
-  for (const id of ids) {
-    const task = await store.get(id);
-    if (!task) throw notFound(id, { globals: context?.suggestionGlobals });
-    tasks.push(task);
-  }
-
-  for (const id of ids) {
-    if (await target.get(id)) {
-      throw new AxiError(
-        `Task "${id}" already exists in the destination backlog`,
-        "CONFLICT",
-      );
+  if (store instanceof MarkdownStore && target instanceof MarkdownStore) {
+    for (const id of ids) {
+      if (!(await store.get(id)))
+        throw notFound(id, { globals: context?.suggestionGlobals });
     }
-  }
-
-  if (store instanceof MarkdownStore && target instanceof MarkdownStore)
     await store.moveManyTo(ids, target);
-  else await copyTasks(store, target, tasks);
+  } else await copyTasks(store, target, ids, context?.suggestionGlobals);
   const single = ids.length === 1;
   return renderMutation({
     json,
@@ -741,13 +732,28 @@ export async function mvCommand(
   });
 }
 
-async function copyTasks(source: Store, target: Store, tasks: Task[]) {
-  const pending = new Map(tasks.map((t) => [t.id, t]));
-  requireNoSplitDeps(
-    (await source.list({})).items,
-    (await target.list({})).items,
-    [...pending.keys()],
-  );
+async function copyTasks(
+  source: Store,
+  target: Store,
+  ids: string[],
+  globals: TasksContext["suggestionGlobals"],
+) {
+  const originals = (await source.list({}, ids)).items;
+  const pending = new Map<string, Task>();
+  for (const id of ids) {
+    const task = originals.find((t) => t.id === id);
+    if (!task) throw notFound(id, { globals });
+    pending.set(id, task);
+  }
+  const destination = (await target.list({})).items;
+  for (const id of ids) {
+    if (destination.some((t) => t.id === id))
+      throw new AxiError(
+        `Task "${id}" already exists in the destination backlog`,
+        "CONFLICT",
+      );
+  }
+  requireNoSplitDeps(originals, destination, ids);
   const caps = target.capabilities();
   const unsupportedHint =
     "No tasks were moved; leave this task out, or use --to to move it to a markdown backlog";
@@ -794,24 +800,41 @@ async function copyTasks(source: Store, target: Store, tasks: Task[]) {
 
   // Ids now in both stores, blockers first.
   const copies: string[] = [];
-  let removed = false;
+  let removing: string | undefined;
   try {
     for (const task of ordered) {
       await target.create(taskToInput(task));
       copies.push(task.id);
     }
+    const current = (await source.list({}, ids)).items;
+    for (const task of ordered) {
+      if (
+        !isDeepStrictEqual(
+          task,
+          current.find((t) => t.id === task.id),
+        )
+      )
+        throw new AxiError(
+          `Task "${task.id}" changed during the move`,
+          "CONFLICT",
+        );
+    }
     while (copies.length) {
-      await source.remove(copies[copies.length - 1]);
+      removing = copies[copies.length - 1];
+      await source.remove(removing);
       copies.pop();
-      removed = true;
     }
   } catch (error) {
-    if (removed)
+    if (
+      removing &&
+      (copies.length < ordered.length ||
+        !(await source.get(removing).catch(() => null)))
+    )
       throw new AxiError(
-        `Move partially completed; every task is in the destination, but these are also still in the source: ${copies.join(", ")}`,
+        `Move partially completed; every task is in the destination, but these may still be in the source: ${copies.join(", ")}`,
         "CONFLICT",
         [
-          "Remove them from the source with `tasks-axi rm`, last listed first; do not run `mv` again",
+          "Check the source and remove remaining duplicates with `tasks-axi rm`, last listed first; do not run `mv` again",
           `Source removal failed: ${String(error)}`,
         ],
       );

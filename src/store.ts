@@ -64,7 +64,10 @@ export interface Store {
   remove(id: string): Promise<Task>;
 
   // query
-  list(query: TaskQuery): Promise<{ items: Task[]; total: number }>;
+  list(
+    query: TaskQuery,
+    movingIds?: readonly string[],
+  ): Promise<{ items: Task[]; total: number }>;
 
   // state + dependencies
   transition(id: string, to: State, opts?: TransitionOpts): Promise<Task>;

@@ -86,7 +86,7 @@ function taskId(issue: Issue) {
   );
 }
 
-function data({ kind, repo, hold, deps, meta }: Task, created?: string | null) {
+function data({ kind, repo, hold, deps }: Task, created?: string | null) {
   const reasons = deps
     .filter((d) => d.reason !== undefined)
     .map((d) => [d.id, d.reason]);
@@ -96,7 +96,6 @@ function data({ kind, repo, hold, deps, meta }: Task, created?: string | null) {
       repo,
       hold_kind: hold?.kind,
       created,
-      meta,
       reasons: reasons.length ? Object.fromEntries(reasons) : undefined,
     }),
   );
@@ -129,10 +128,6 @@ function projectIssue(
       (fields.created != null &&
         (typeof fields.created !== "string" ||
           !DATE_RE.test(fields.created))) ||
-      (fields.meta !== undefined &&
-        (!fields.meta ||
-          typeof fields.meta !== "object" ||
-          Array.isArray(fields.meta))) ||
       (fields.reasons !== undefined &&
         (!fields.reasons ||
           typeof fields.reasons !== "object" ||
@@ -169,7 +164,6 @@ function projectIssue(
     repo: fields.repo,
     hold: managed,
     priority: issue.priority,
-    meta: fields.meta,
     created:
       fields.created === null
         ? undefined
@@ -213,8 +207,24 @@ function projectIssue(
     ref: issue.qualified_id,
     managed,
     native,
-    blocks: issue.blocks,
+    blocks: issue.blocks?.filter((peer) => !ids.has(peer.uid)),
   };
+}
+
+function requireNoExternalDependents(
+  id: string,
+  blocks?: Peer[],
+  moving = false,
+) {
+  const peer = blocks?.find((p) => p.status === "open");
+  if (peer)
+    throw new AxiError(
+      `Task "${id}" is still blocking ${peer.qualified_id}`,
+      "VALIDATION_ERROR",
+      [
+        `${moving ? "No tasks were moved. " : ""}Unlink ${peer.qualified_id} in kata first`,
+      ],
+    );
 }
 
 function find(rows: Row[], id: string) {
@@ -309,9 +319,20 @@ export class KataStore implements Store {
     return issues.map((i) => projectIssue(i, ids, ready));
   }
 
-  async list(q: TaskQuery) {
+  async list(q: TaskQuery, movingIds?: readonly string[]) {
+    const rows = this.rows();
+    for (const { task, native, blocks } of rows) {
+      if (!movingIds?.includes(task.id)) continue;
+      if (native && task.state !== "done")
+        throw new AxiError(
+          `Cannot move "${task.id}": ${native.reason}`,
+          "UNSUPPORTED",
+          ["No tasks were moved. Clear this gate in kata first"],
+        );
+      requireNoExternalDependents(task.id, blocks, true);
+    }
     return queryTasks(
-      this.rows().map((r) => r.task),
+      rows.map((r) => r.task),
       q,
     );
   }
@@ -473,13 +494,7 @@ export class KataStore implements Store {
         rows.map((r) => r.task),
         id,
       );
-      const peer = blocks?.find((p) => p.status === "open");
-      if (peer)
-        throw new AxiError(
-          `Task "${id}" is still blocking ${peer.qualified_id}`,
-          "VALIDATION_ERROR",
-          [`Unlink ${peer.qualified_id} in kata before removing this task`],
-        );
+      requireNoExternalDependents(id, blocks);
       this.call(["delete", "--force", "--confirm", "DELETE " + ref, "--", ref]);
       return task;
     });
@@ -488,10 +503,12 @@ export class KataStore implements Store {
   private edge(id: string, dep: Dep, add: boolean) {
     return mutate(() => {
       const rows = this.rows(),
-        { task, ref } = find(rows, id);
+        { task, ref, managed, created } = find(rows, id);
       if (task.deps.some((d) => d.id === dep.id) === add) return false;
       const flag = add ? "--blocked-by" : "--remove-blocked-by";
       this.call(["edit", flag, find(rows, dep.id).ref, "--", ref]);
+      const deps = task.deps.filter((d) => d.id !== dep.id);
+      this.meta(ref, "data", data({ ...task, hold: managed, deps }, created));
       return true;
     });
   }

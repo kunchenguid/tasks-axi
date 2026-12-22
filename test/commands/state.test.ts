@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { fixture } from "../backends/kata-fixture.js";
+import { fixture, issue } from "../backends/kata-fixture.js";
 import { resolveTasksContext } from "../../src/context.js";
 import {
   existsSync,
@@ -953,19 +953,81 @@ describe("state commands", () => {
       ).rejects.toThrow("existing directory");
       await expect(move("design-scout-d4")).rejects.toThrow("Done");
       const task = (await source.store.get("release-validation"))!;
-      const first = await source.store.get("cert-cleanup");
-      const get = vi.spyOn(source.store, "get");
+      const first = (await source.store.get("cert-cleanup"))!;
+      const list = vi.spyOn(source.store, "list");
       for (const [patch, message] of [
         [{ kind: "public-followup" }, "public follow-up"],
         [{ deps: [{ type: "parent", id: "cert-cleanup" }] }, "parent"],
         [{ deps: [{ type: "blocked-by", id: task.id }] }, "cycle"],
       ] as const) {
-        get
-          .mockResolvedValueOnce(first)
-          .mockResolvedValueOnce({ ...task, ...patch } as typeof task);
+        list.mockResolvedValueOnce({
+          items: [first, { ...task, ...patch } as typeof task],
+          total: 2,
+        });
         await expect(move(task.id)).rejects.toThrow(message);
       }
       expect(kata.writes).toEqual([]);
+    });
+
+    it("rolls back copies if an original changed before deletion", async () => {
+      const { source, home } = homes();
+      const { root, kata } = home("mate");
+      const list = source.store.list.bind(source.store);
+      vi.spyOn(source.store, "list")
+        .mockImplementationOnce(list)
+        .mockImplementationOnce(async () => {
+          await source.store.update("cert-cleanup", { title: "Edited" });
+          return list({});
+        });
+      await expect(
+        mvCommand(["cert-cleanup", "--to-root", root], source.ctx),
+      ).rejects.toThrow("changed");
+      expect(kata.issues).toHaveLength(0);
+      expect((await source.store.get("cert-cleanup"))?.title).toBe("Edited");
+    });
+
+    it("keeps the copy when a successful delete loses its response", async () => {
+      const { home } = homes();
+      const { ctx, kata } = home("from");
+      const to = home("to");
+      kata.issues.push(issue("abc", "Ship"));
+      const remove = ctx.store.remove.bind(ctx.store);
+      vi.spyOn(ctx.store, "remove").mockImplementationOnce(async (id) => {
+        await remove(id);
+        throw Error("lost response");
+      });
+      await expect(
+        mvCommand(["abc", "--to-root", to.root], ctx),
+      ).rejects.toThrow("may still be in the source: abc");
+      expect(kata.issues).toHaveLength(0);
+      expect(await to.ctx.store.get("abc")).toBeTruthy();
+    });
+
+    it.each(["someday", "other#def"])(
+      "refuses %s before copying anything",
+      async (gate) => {
+        const { home } = homes();
+        const { ctx, kata } = home("from");
+        const to = home("to");
+        const task = issue("abc", "Ship");
+        kata.issues.push(issue("first", "Begin"), task);
+        if (gate === "someday") {
+          task.metadata.someday = true;
+          task.metadata["tasks_axi.hold_reason"] = "wait";
+        } else {
+          task.blocks.push({ uid: "peer", qualified_id: gate, status: "open" });
+        }
+        await expect(
+          mvCommand(["first", "abc", "--to-root", to.root], ctx),
+        ).rejects.toThrow(gate);
+        expect(to.kata.writes).toEqual([]);
+        expect(kata.writes).toEqual([]);
+      },
+    );
+
+    it("explains how to recover archived bodies in move help", () => {
+      expect(MV_HELP).toContain("update --archive-body");
+      expect(MV_HELP).toContain("kata restore");
     });
 
     it.each(["second create", "first delete", "second delete", "rollback"])(
@@ -994,7 +1056,7 @@ describe("state commands", () => {
           mvCommand([...ids, "--to-root", root], source.ctx),
         ).rejects.toThrow(
           step === "second delete"
-            ? /still in the source: cert-cleanup$/
+            ? /still be in the source: cert-cleanup$/
             : step === "rollback"
               ? /could not be undone.*: cert-cleanup$/
               : /interrupted/,

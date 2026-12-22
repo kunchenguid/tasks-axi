@@ -33,11 +33,7 @@ describe("kata backend", () => {
       item.metadata = { [key]: "bad" };
       await expect(ctx.store.list({})).rejects.toThrow(`${key} on fm#abc`);
     }
-    for (const data of [
-      { created: "bad" },
-      { reasons: { abc: 4 } },
-      { meta: [] },
-    ]) {
+    for (const data of [{ created: "bad" }, { reasons: { abc: 4 } }]) {
       item.metadata = { "tasks_axi.data": JSON.stringify(data) };
       await expect(ctx.store.list({})).rejects.toThrow(
         "Invalid tasks_axi.data on fm#abc",
@@ -62,6 +58,21 @@ describe("kata backend", () => {
     await expect(ctx.store.list({})).rejects.toThrow(
       "tasks_axi.hold_until on fm#abc",
     );
+  });
+
+  it("drops the old reason when a blocker is removed and added again", async () => {
+    const { ctx, issues } = fixture();
+    const dep = { type: "blocked-by" as const, id: "abc" };
+    await ctx.store.create({ id: "abc", title: "Begin" });
+    await ctx.store.create({
+      id: "xyz",
+      title: "Finish",
+      deps: [{ ...dep, reason: "old" }],
+    });
+    await ctx.store.removeDep("xyz", dep);
+    expect(issues[1].metadata["tasks_axi.data"]).not.toContain("old");
+    await ctx.store.addDep("xyz", dep);
+    expect((await ctx.store.get("xyz"))?.deps).toEqual([dep]);
   });
 
   it("protects open dependents inside and outside the project", async () => {
