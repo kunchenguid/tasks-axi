@@ -60,7 +60,7 @@ describe("kata backend", () => {
     );
   });
 
-  it("edits plain edges without writing metadata", async () => {
+  it("edits plain edges on native issues without writing metadata", async () => {
     const { ctx, issues, writes } = fixture();
     issues.push(issue("abc", "Begin"), issue("xyz", "Finish"));
     const dep = { type: "blocked-by" as const, id: "abc" };
@@ -322,12 +322,18 @@ describe("kata backend", () => {
     );
   });
 
+  it("inherits the Kata default priority on a plain add", async () => {
+    const { ctx } = fixture();
+    await addCommand(["example", "Plain task"], ctx);
+    expect((await ctx.store.get("example"))?.priority).toBe(2);
+  });
+
   it("derives leading kinds on create and for native issues", async () => {
     const { ctx, issues } = fixture();
     issues.push(issue("native", "SCOUT: investigate"));
     expect(
       await ctx.store.create({ id: "new", title: "SCOUT: explore" }),
-    ).toMatchObject({ kind: "scout" });
+    ).toMatchObject({ kind: "scout", priority: 2 });
     expect((await ctx.store.list({ kind: "scout" })).items).toHaveLength(2);
   });
 

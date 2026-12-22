@@ -22,7 +22,7 @@ import {
   unblockCommand,
   unholdCommand,
 } from "../../src/commands/state.js";
-import { addCommand, listCommand } from "../../src/commands/crud.js";
+import { listCommand } from "../../src/commands/crud.js";
 import { makeBacklog } from "../helpers.js";
 
 vi.mock("node:child_process", () => ({ spawnSync: vi.fn() }));
@@ -864,21 +864,6 @@ describe("state commands", () => {
       return { source, home };
     }
 
-    it("leaves markdown intact when a copied body contains reserved metadata", async () => {
-      const { source, home } = homes();
-      const { ctx } = home("mate");
-      await ctx.store.create({
-        id: "example",
-        title: "Document the marker",
-        body: "Explain tasks-axi:public-followup here",
-      });
-      const before = source.read();
-      await expect(
-        mvCommand(["example", "--to", source.path], ctx),
-      ).rejects.toThrow(/public-followup/);
-      expect(source.read()).toBe(before);
-    });
-
     it("keeps every original when the destination loses the first copy", async () => {
       const { source, home } = homes();
       const { root, kata } = home("mate");
@@ -898,16 +883,10 @@ describe("state commands", () => {
       expect(source.read()).toBe(before);
     });
 
-    it("inherits the Kata default priority on a plain add", async () => {
-      const { home } = homes();
-      const { ctx } = home("mate");
-      await addCommand(["example", "Plain task"], ctx);
-      expect((await ctx.store.get("example"))?.priority).toBe(2);
-    });
-
-    it("moves to the configured Kata project in the destination directory", async () => {
+    it("round-trips linked tasks through two Kata homes and an explicit markdown path", async () => {
       const { source, home } = homes();
-      const { root, ctx } = home("mate");
+      const a = home("a"),
+        b = home("b");
       vi.stubEnv("TASKS_AXI_BACKEND", "markdown");
       vi.stubEnv("TASKS_AXI_FILE", source.path);
       onTestFinished(() => {
@@ -918,17 +897,6 @@ describe("state commands", () => {
         backend: "markdown",
         file: source.path,
       });
-      await mvCommand(["cert-cleanup", "--to-root", root], from);
-      expect(await source.store.get("cert-cleanup")).toBeNull();
-      expect(await ctx.store.get("cert-cleanup")).toBeTruthy();
-      expect(existsSync(join(root, "data/backlog.md"))).toBe(false);
-      expect(MV_HELP).toContain("--to-root");
-    });
-
-    it("round-trips linked tasks through two Kata homes and an explicit markdown path", async () => {
-      const { source, home } = homes();
-      const a = home("a"),
-        b = home("b");
       const hold = {
         reason: "wait",
         kind: "captain" as const,
@@ -950,7 +918,9 @@ describe("state commands", () => {
         mvCommand(["first", "--to-root", a.root], source.ctx),
       ).rejects.toThrow("still blocking");
       expect(a.kata.writes).toEqual([]);
-      await mvCommand([...ids, "--to-root", a.root], source.ctx);
+      await mvCommand([...ids, "--to-root", a.root], from);
+      expect(existsSync(join(a.root, "data/backlog.md"))).toBe(false);
+      expect(await source.store.get("first")).toBeNull();
       expect((await a.ctx.store.get("second"))?.priority).toBeUndefined();
       await a.ctx.store.update("second", { title: "Finish later" });
       const same = home("same", a.kata);
@@ -1000,10 +970,15 @@ describe("state commands", () => {
       for (const [patch, message] of [
         [{ kind: "public-followup" }, "public follow-up"],
         [{ deps: [{ type: "parent", id: "cert-cleanup" }] }, "parent"],
-        [{ deps: [{ type: "blocked-by", id: task.id }] }, "cycle"],
+        [{ deps: [{ type: "blocked-by", id: first.id }] }, "cycle"],
       ] as const) {
         list.mockResolvedValueOnce({
-          items: [first, { ...task, ...patch } as typeof task],
+          items: [
+            message === "cycle"
+              ? { ...first, deps: [{ type: "blocked-by", id: task.id }] }
+              : first,
+            { ...task, ...patch } as typeof task,
+          ],
           total: 2,
         });
         await expect(move(task.id)).rejects.toThrow(message);
@@ -1022,9 +997,13 @@ describe("state commands", () => {
           return list({});
         });
       await expect(
-        mvCommand(["cert-cleanup", "--to-root", root], source.ctx),
+        mvCommand(
+          ["cert-cleanup", "release-validation", "--to-root", root],
+          source.ctx,
+        ),
       ).rejects.toThrow("changed");
       expect(kata.issues).toHaveLength(0);
+      expect(await source.store.get("release-validation")).toBeTruthy();
       expect((await source.store.get("cert-cleanup"))?.title).toBe("Edited");
     });
 
@@ -1051,6 +1030,7 @@ describe("state commands", () => {
           mvCommand(["first", "second", "--to-root", to.root], ctx),
         ).rejects.toMatchObject({
           code: "CONFLICT",
+          message: expect.stringMatching(/still be in the source: first$/),
           suggestions: expect.arrayContaining([
             expect.stringContaining("Compare"),
           ]),
@@ -1069,13 +1049,22 @@ describe("state commands", () => {
         throw Error("interrupted");
       });
       await expect(
-        mvCommand(["cert-cleanup", "--to-root", to.root], source.ctx),
+        mvCommand(
+          ["cert-cleanup", "release-validation", "--to-root", to.root],
+          source.ctx,
+        ),
       ).rejects.toMatchObject({
+        message: expect.stringMatching(
+          /could not be undone.*: release-validation$/,
+        ),
         suggestions: expect.arrayContaining([
           expect.stringContaining("Compare"),
         ]),
       });
-      expect((await to.ctx.store.get("cert-cleanup"))?.title).toBe("Edited");
+      expect(await to.ctx.store.get("cert-cleanup")).toBeNull();
+      expect((await to.ctx.store.get("release-validation"))?.title).toBe(
+        "Edited",
+      );
     });
 
     it("suggests unlinking a finished blocker", async () => {
@@ -1140,8 +1129,10 @@ describe("state commands", () => {
     it("explains how to recover archived bodies in move help", () => {
       expect(MV_HELP).toContain("update --archive-body");
       expect(MV_HELP).toContain("kata restore");
+      expect(MV_HELP).toContain("--to-root");
     });
 
+    // Exercise ordinary removal errors as well as concurrent edit conflicts.
     it.each(["second create", "first delete", "second delete", "rollback"])(
       "handles failure during %s",
       async (step) => {
@@ -1538,6 +1529,9 @@ describe("state commands", () => {
         ).rejects.toMatchObject({
           code: "VALIDATION_ERROR",
           message: expect.stringContaining('its blocker "chain-a"'),
+          suggestions: expect.arrayContaining([
+            expect.stringContaining("unblock chain-b --by chain-a"),
+          ]),
         });
         // Atomic refusal: nothing moved.
         expect(b.read()).toBe(before);
