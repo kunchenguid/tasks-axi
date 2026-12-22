@@ -63,7 +63,7 @@ export function partialMoveError(
     `Move failed and could not be undone; still in the source, and possibly also in the destination: ${id}`,
     "CONFLICT",
     [
-      "Remove any copies from the destination with `tasks-axi rm`, dependents first, then run `mv` again",
+      "Compare each copy with its original and carry newer edits back to the source. Remove the copies with `tasks-axi rm`, dependents first, then retry the move",
       `Move failed: ${originalMessage}`,
       `Removing the copies failed: ${rollbackMessage}`,
     ],

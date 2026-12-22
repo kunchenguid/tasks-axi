@@ -104,7 +104,12 @@ Between markdown files the move is atomic. With kata on either side, every task 
 copied before any original is removed.
 Moving out of kata does not copy comments (including bodies saved by
 update --archive-body), labels or parent links. Comments stay on the soft-deleted
-issue, which kata restore brings back.
+issue. Avoid kata restore while the task lives in another home. Moving it back
+could create duplicate ids.
+Use --to-root for a kata home. --to always writes markdown.
+A direct kata edit bypasses the lock that protects edits during a move.
+If creation fails, check the destination for every requested id. Kata may have
+created a copy before reporting the failure.
 Pass a whole connected set (a blocker and its dependents) to move it together;
 their blocked-by links and reason strings are preserved byte-exact.
 Duplicate ids are ignored after their first occurrence.
@@ -760,7 +765,7 @@ async function copyTasks(
         `Task "${id}" already exists in the destination backlog`,
         "CONFLICT",
         [
-          "No tasks were moved; leave this task out, or check that the source and destination are not the same kata project",
+          "No tasks were moved. Check whether both homes use the same kata project. An interrupted move may have left a copy. Compare the tasks before removing either",
         ],
       );
   }
@@ -809,13 +814,13 @@ async function copyTasks(
     pending.delete(task.id);
   }
 
-  // Ids now in both stores, blockers first.
-  const copies: string[] = [];
+  // Tasks now in both stores, blockers first.
+  const copies: Task[] = [];
+  const remainingIds = () => copies.map((task) => task.id).join(", ");
   let removing: string | undefined;
   try {
     for (const task of ordered) {
-      await target.create(taskToInput(task));
-      copies.push(task.id);
+      copies.push(await target.create(taskToInput(task)));
     }
     const current = (await source.list({}, ids)).items;
     for (const task of ordered) {
@@ -834,8 +839,9 @@ async function copyTasks(
         );
     }
     while (copies.length) {
-      removing = copies[copies.length - 1];
-      await source.remove(removing);
+      const original = ordered[copies.length - 1];
+      removing = original.id;
+      await source.remove(removing, original);
       copies.pop();
     }
   } catch (error) {
@@ -845,24 +851,24 @@ async function copyTasks(
         !(await source.get(removing).catch(() => null)))
     )
       throw new AxiError(
-        `Move partially completed; every task is in the destination, but these may still be in the source: ${copies.join(", ")}`,
+        `Move partially completed; every task is in the destination, but these may still be in the source: ${remainingIds()}`,
         "CONFLICT",
         [
-          "Remove any that are still in the source with `tasks-axi rm`, last listed first; do not run `mv` again",
+          "Compare each remaining original with its copy and carry newer edits to the destination. Remove the originals with `tasks-axi rm`, last listed first. Do not retry the move",
           `Source removal failed: ${String(error)}`,
         ],
       );
     let rollbackError: unknown;
     for (let i = copies.length - 1; i >= 0; i--) {
       try {
-        await target.remove(copies[i]);
+        await target.remove(copies[i].id, copies[i]);
         copies.splice(i, 1);
       } catch (failure) {
         rollbackError ??= failure;
       }
     }
     if (copies.length)
-      throw partialMoveError(copies.join(", "), error, rollbackError);
+      throw partialMoveError(remainingIds(), error, rollbackError);
     throw error;
   }
 }

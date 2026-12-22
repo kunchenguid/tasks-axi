@@ -910,6 +910,7 @@ describe("state commands", () => {
       ).rejects.toThrow("still blocking");
       expect(a.kata.writes).toEqual([]);
       await mvCommand([...ids, "--to-root", a.root], source.ctx);
+      expect((await a.ctx.store.get("second"))?.priority).toBeUndefined();
       await a.ctx.store.update("second", { title: "Finish later" });
       const same = home("same", a.kata);
       await expect(
@@ -986,6 +987,73 @@ describe("state commands", () => {
       expect((await source.store.get("cert-cleanup"))?.title).toBe("Edited");
     });
 
+    it.each(["markdown", "kata"])(
+      "keeps a late %s edit after a partial move",
+      async (backend) => {
+        const { source, home } = homes();
+        const { ctx } = backend === "kata" ? home("from") : source;
+        const to = home("to");
+        await ctx.store.create({ id: "first", title: "Begin" });
+        await ctx.store.create({
+          id: "second",
+          title: "Finish",
+          deps: [{ type: "blocked-by", id: "first" }],
+        });
+        const remove = ctx.store.remove.bind(ctx.store);
+        vi.spyOn(ctx.store, "remove")
+          .mockImplementationOnce(remove)
+          .mockImplementationOnce(async (id, expected) => {
+            await ctx.store.update(id, { title: "Edited" });
+            return remove(id, expected);
+          });
+        await expect(
+          mvCommand(["first", "second", "--to-root", to.root], ctx),
+        ).rejects.toMatchObject({
+          code: "CONFLICT",
+          suggestions: expect.arrayContaining([
+            expect.stringContaining("Compare"),
+          ]),
+        });
+        expect((await ctx.store.get("first"))?.title).toBe("Edited");
+        expect(await ctx.store.get("second")).toBeNull();
+        expect(to.kata.issues).toHaveLength(2);
+      },
+    );
+
+    it("keeps an edited copy during rollback", async () => {
+      const { source, home } = homes();
+      const to = home("to");
+      vi.spyOn(source.store, "remove").mockImplementationOnce(async (id) => {
+        await to.ctx.store.update(id, { title: "Edited" });
+        throw Error("interrupted");
+      });
+      await expect(
+        mvCommand(["cert-cleanup", "--to-root", to.root], source.ctx),
+      ).rejects.toMatchObject({
+        suggestions: expect.arrayContaining([
+          expect.stringContaining("Compare"),
+        ]),
+      });
+      expect((await to.ctx.store.get("cert-cleanup"))?.title).toBe("Edited");
+    });
+
+    it("suggests unlinking a finished blocker", async () => {
+      const { home } = homes();
+      const { ctx, kata } = home("from");
+      const blocker = issue("first", "Begin");
+      blocker.status = "closed";
+      const task = issue("second", "Finish");
+      task.blocked_by.push(blocker);
+      kata.issues.push(blocker, task);
+      await expect(
+        mvCommand(["second", "--to-root", home("to").root], ctx),
+      ).rejects.toMatchObject({
+        suggestions: expect.arrayContaining([
+          expect.stringContaining("unblock second --by first"),
+        ]),
+      });
+    });
+
     it("keeps the copy when a successful delete loses its response", async () => {
       const { home } = homes();
       const { ctx, kata } = home("from");
@@ -1003,7 +1071,7 @@ describe("state commands", () => {
       expect(await to.ctx.store.get("abc")).toBeTruthy();
     });
 
-    it.each(["someday", "other#def"])(
+    it.each(["someday", "scheduled", "other#def"])(
       "refuses %s before copying anything",
       async (gate) => {
         const { home } = homes();
@@ -1014,6 +1082,9 @@ describe("state commands", () => {
         if (gate === "someday") {
           task.metadata.someday = true;
           task.metadata["tasks_axi.hold_reason"] = "wait";
+        } else if (gate === "scheduled") {
+          task.metadata.scheduled_on = "2099-01-01";
+          task.blocked_by.push(kata.issues[0]);
         } else {
           task.blocks.push({ uid: "peer", qualified_id: gate, status: "open" });
         }

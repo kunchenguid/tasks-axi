@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   appendFileSync,
   mkdirSync,
@@ -574,7 +575,7 @@ export class MarkdownStore implements Store {
         task.state === "in_flight",
       );
       this.persist(loaded);
-      return task;
+      return this.findEntry(this.load(), task.id)!.entry.task;
     });
   }
 
@@ -627,13 +628,15 @@ export class MarkdownStore implements Store {
     });
   }
 
-  async remove(id: string): Promise<Task> {
+  async remove(id: string, expected?: Task): Promise<Task> {
     return withLock(this.path, () => {
       const loaded = this.loadForUpdate();
       const { doc } = loaded;
       const found = this.findEntry(doc, id);
       if (!found) throw new AxiError(`Task "${id}" not found`, "NOT_FOUND");
       const task = found.entry.task;
+      if (expected && !isDeepStrictEqual(task, expected))
+        throw new AxiError(`Task "${id}" changed during the move`, "CONFLICT");
       if (
         isPublicFollowupTask(task) &&
         task.public_followup &&
@@ -1262,6 +1265,11 @@ export function requireNoSplitDeps(
         `Cannot move "${id}": its ${label} "${dep.id}" would be stranded (not in the moved set and absent from the destination)`,
         "VALIDATION_ERROR",
         [
+          ...(dep.type === "blocked-by"
+            ? [
+                `If "${dep.id}" is Done, run \`tasks-axi unblock ${id} --by ${dep.id}\`, then retry the move`,
+              ]
+            : []),
           `Add "${dep.id}" to the same \`mv\`, or move it to the destination first`,
         ],
       );

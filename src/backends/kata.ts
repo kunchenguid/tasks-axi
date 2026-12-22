@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { withLock } from "./lock.js";
@@ -64,6 +65,7 @@ interface Row {
   ref: string;
   created?: string | null;
   native?: Hold;
+  scheduled: boolean;
   managed?: Hold;
   blocks?: Peer[];
 }
@@ -192,12 +194,9 @@ function projectIssue(
   }
   if (m.someday === true)
     native ??= { reason: "someday in kata", kind: "parked" };
-  if (
-    issue.status === "open" &&
-    m.scheduled_on &&
-    !ready.has(issue.uid) &&
-    !issue.blocked_by?.some((peer) => peer.status === "open")
-  )
+  const scheduled =
+    issue.status === "open" && !!m.scheduled_on && !ready.has(issue.uid);
+  if (scheduled && !issue.blocked_by?.some((peer) => peer.status === "open"))
     native ??= { reason: "scheduled in kata", kind: "future" };
   if (native && task.state !== "done" && !isHoldActive(task))
     task.hold = native;
@@ -207,6 +206,7 @@ function projectIssue(
     ref: issue.qualified_id,
     managed,
     native,
+    scheduled,
     blocks: issue.blocks?.filter((peer) => !ids.has(peer.uid)),
   };
 }
@@ -323,11 +323,13 @@ export class KataStore implements Store {
 
   async list(q: TaskQuery, movingIds?: readonly string[]) {
     const rows = this.rows();
-    for (const { task, native, blocks } of rows) {
+    for (const { task, native, scheduled, blocks } of rows) {
       if (!movingIds?.includes(task.id)) continue;
-      if (native && task.state !== "done")
+      const reason =
+        native?.reason ?? (scheduled ? "scheduled in kata" : undefined);
+      if (reason && task.state !== "done")
         throw new AxiError(
-          `Cannot move "${task.id}" while it is ${native.reason}`,
+          `Cannot move "${task.id}" while it is ${reason}`,
           "UNSUPPORTED",
           ["No tasks were moved; change that in kata, then run `mv` again"],
         );
@@ -385,13 +387,12 @@ export class KataStore implements Store {
         if (task.hold.until)
           args.push("--meta", `tasks_axi.hold_until=${task.hold.until}`);
       }
-      if (task.priority !== undefined)
-        args.push("--priority", String(task.priority));
+      args.push("--priority", String(task.priority ?? "none"));
       if (task.body) args.push("--body-stdin");
       for (const dep of task.deps)
         args.push("--blocked-by", find(rows, dep.id).ref);
       this.call([...args, "--", task.title], task.body);
-      return task;
+      return find(this.rows(), task.id).task;
     });
   }
 
@@ -488,10 +489,12 @@ export class KataStore implements Store {
     });
   }
 
-  async remove(id: string) {
+  async remove(id: string, expected?: Task) {
     return mutate(() => {
       const rows = this.rows(),
         { task, ref, blocks } = find(rows, id);
+      if (expected && !isDeepStrictEqual(task, expected))
+        throw new AxiError(`Task "${id}" changed during the move`, "CONFLICT");
       requireNoActiveDependents(
         rows.map((r) => r.task),
         id,

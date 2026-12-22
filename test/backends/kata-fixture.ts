@@ -21,6 +21,7 @@ export function issue(id: string, title: string) {
 
 export function fixture(failOnce?: string, occurrence = 1) {
   const issues: ReturnType<typeof issue>[] = [];
+  const ready: ReturnType<typeof issue>[] = [];
   const writes: string[] = [];
   const comments: string[] = [];
   const runner = (bin: string, argv: string[], input?: string) => {
@@ -63,6 +64,7 @@ export function fixture(failOnce?: string, occurrence = 1) {
       expect(args).toEqual(["show", "--", issues[0].qualified_id]);
       return ok({ comments: comments.map((body) => ({ body })) });
     }
+    if (cmd === "ready") return ok({ issues: ready });
     writes.push(cmd);
     if (cmd === failOnce && --occurrence === 0) {
       failOnce = undefined;
@@ -126,7 +128,11 @@ export function fixture(failOnce?: string, occurrence = 1) {
     }
     if (cmd === "create" || cmd === "edit") {
       if (args.includes("--priority"))
-        item.priority = Number(value("--priority"));
+        item.priority =
+          value("--priority") === "none"
+            ? undefined
+            : Number(value("--priority"));
+      else if (cmd === "create") item.priority = 2;
       if (args.includes("--body-stdin"))
         item.body = input!.replace(/[\r\n]+$/, "");
       if (args.includes("--blocked-by"))
@@ -146,6 +152,7 @@ export function fixture(failOnce?: string, occurrence = 1) {
     runner,
     ctx: { store, config: { backend: "kata", path: "unused", doneKeep: 10 } },
     issues,
+    ready,
     writes,
     comments,
   };
