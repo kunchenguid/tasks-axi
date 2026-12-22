@@ -302,6 +302,12 @@ export function taskToInput(task: Task): TaskInput {
   return input;
 }
 
+// Refuses a write that would leave the backlog unreadable.
+function requireReadable(source: string) {
+  parseBacklog(source);
+  return source;
+}
+
 export class MarkdownStore implements Store {
   private readonly path: string;
   private readonly archivePath: string;
@@ -460,7 +466,7 @@ export class MarkdownStore implements Store {
 
   private persist(loaded: LoadedBacklogDoc): void {
     this.assertUnchanged(loaded);
-    atomicWrite(this.path, renderBacklog(loaded.doc));
+    atomicWrite(this.path, requireReadable(renderBacklog(loaded.doc)));
   }
 
   private removeCreatedTask(id: string): void {

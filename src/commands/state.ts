@@ -746,6 +746,19 @@ export async function mvCommand(
   });
 }
 
+// Reads the copies back, since a successful create does not prove one was saved.
+async function createCopies(target: Store, tasks: Task[], copies: Task[]) {
+  for (const task of tasks) copies.push(await target.create(taskToInput(task)));
+  const saved = (await target.list({})).items;
+  const missing = tasks.find((task) => !saved.some((t) => t.id === task.id));
+  if (missing)
+    throw new AxiError(
+      `Task "${missing.id}" is missing from the destination after it was copied`,
+      "CONFLICT",
+      ["The source was left as it is; check the destination before retrying"],
+    );
+}
+
 async function copyTasks(
   source: Store,
   target: Store,
@@ -820,8 +833,7 @@ async function copyTasks(
   const remainingIds = () => copies.map((task) => task.id).join(", ");
   let removing: string | undefined;
   try {
-    for (const task of ordered)
-      copies.push(await target.create(taskToInput(task)));
+    await createCopies(target, ordered, copies);
     const current = (await source.list({}, ids)).items;
     for (const task of ordered) {
       const original = current.find((t) => t.id === task.id);

@@ -235,6 +235,12 @@ function find(rows: Row[], id: string) {
   return row;
 }
 
+// Moves always set `created`; a plain add leaves priority to kata's default.
+function priorityArgs({ priority, created }: TaskInput) {
+  if (priority === undefined && created === undefined) return [];
+  return ["--priority", String(priority ?? "none")];
+}
+
 export class KataStore implements Store {
   constructor(
     private config: KataConfig,
@@ -387,7 +393,7 @@ export class KataStore implements Store {
         if (task.hold.until)
           args.push("--meta", `tasks_axi.hold_until=${task.hold.until}`);
       }
-      args.push("--priority", String(task.priority ?? "none"));
+      args.push(...priorityArgs(input));
       if (task.body) args.push("--body-stdin");
       for (const dep of task.deps)
         args.push("--blocked-by", find(rows, dep.id).ref);

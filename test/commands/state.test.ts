@@ -22,7 +22,7 @@ import {
   unblockCommand,
   unholdCommand,
 } from "../../src/commands/state.js";
-import { listCommand } from "../../src/commands/crud.js";
+import { addCommand, listCommand } from "../../src/commands/crud.js";
 import { makeBacklog } from "../helpers.js";
 
 vi.mock("node:child_process", () => ({ spawnSync: vi.fn() }));
@@ -863,6 +863,47 @@ describe("state commands", () => {
       }
       return { source, home };
     }
+
+    it("leaves markdown intact when a copied body contains reserved metadata", async () => {
+      const { source, home } = homes();
+      const { ctx } = home("mate");
+      await ctx.store.create({
+        id: "example",
+        title: "Document the marker",
+        body: "Explain tasks-axi:public-followup here",
+      });
+      const before = source.read();
+      await expect(
+        mvCommand(["example", "--to", source.path], ctx),
+      ).rejects.toThrow(/public-followup/);
+      expect(source.read()).toBe(before);
+    });
+
+    it("keeps every original when the destination loses the first copy", async () => {
+      const { source, home } = homes();
+      const { root, kata } = home("mate");
+      const runner = kata.runner;
+      kata.runner = (...args) => {
+        const result = runner(...args);
+        if (args[1][5] === "create" && kata.issues.length === 2)
+          kata.issues.shift();
+        return result;
+      };
+      await source.store.create({ id: "first", title: "Begin" });
+      await source.store.create({ id: "second", title: "Finish" });
+      const before = source.read();
+      await expect(
+        mvCommand(["first", "second", "--to-root", root], source.ctx),
+      ).rejects.toThrow(/first/);
+      expect(source.read()).toBe(before);
+    });
+
+    it("inherits the Kata default priority on a plain add", async () => {
+      const { home } = homes();
+      const { ctx } = home("mate");
+      await addCommand(["example", "Plain task"], ctx);
+      expect((await ctx.store.get("example"))?.priority).toBe(2);
+    });
 
     it("moves to the configured Kata project in the destination directory", async () => {
       const { source, home } = homes();
