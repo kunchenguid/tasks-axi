@@ -13,7 +13,9 @@ import { AxiError } from "./errors.js";
  *   backlog.md/data/backlog.md, otherwise backlog.md).
  */
 
+/** An unset `project` or `workspace` leaves kata to use the current directory's project. */
 export interface KataConfig {
+  /** The kata executable. Defaults to `kata`. */
   bin?: string;
   project?: string;
   workspace?: string;
@@ -53,7 +55,8 @@ type ConfigTable = "root" | "kata" | "markdown" | "unsupported";
 
 /**
  * Minimal TOML reader for the tiny config surface we need: a top-level
- * `backend` key and backend tables for `[markdown]` and `[kata]`.
+ * `backend` key, a `[markdown]` table with `path` / `archive` / `done_keep`, and
+ * a `[kata]` table with `bin` / `project` / `workspace`.
  * `archive` points at the file that receives pruned tasks.
  * Intentionally not a general TOML parser.
  */

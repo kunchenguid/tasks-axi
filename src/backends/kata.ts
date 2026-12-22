@@ -38,7 +38,9 @@ interface Issue extends Peer {
   scheduled_on_date?: string;
 }
 
-// Keep native readiness gates separate so edits never persist them as tasks-axi holds.
+// `managed` is the hold tasks-axi saved on the issue. `native` is a read-only
+// hold derived from kata's own blockers, someday flag, or schedule; it is kept
+// separate so an edit never saves it as a tasks-axi hold.
 interface Row {
   task: Task;
   ref: string;
@@ -184,7 +186,7 @@ export class KataStore implements Store {
     const error = response.error;
     if (result.status !== 0 || error)
       throw new AxiError(
-        error?.message || "kata failed",
+        error?.message || "kata failed without an error message",
         error?.kind === "validation"
           ? "VALIDATION_ERROR"
           : error?.kind === "not_found"
@@ -209,7 +211,11 @@ export class KataStore implements Store {
     ]).issues;
     const ids = new Map(issues.map((i) => [i.uid, taskId(i)]));
     if (new Set(ids.values()).size !== issues.length)
-      throw new AxiError("Duplicate task ids in kata project", "CONFLICT");
+      throw new AxiError(
+        "Two issues in the kata project have the same task id",
+        "CONFLICT",
+        ["Give one of them a different `tasks_axi.id` with `kata meta set`"],
+      );
     return issues.map((i) => projectIssue(i, ids));
   }
 
@@ -294,7 +300,7 @@ export class KataStore implements Store {
     const { ref, managed, native } = row;
     if (native && row.task.hold === native && patch.hold === null)
       throw new AxiError(
-        `Resolve "${native.reason}" in kata first`,
+        `Cannot unhold "${row.task.id}" (${native.reason}): change that in kata`,
         "VALIDATION_ERROR",
       );
     const before = { ...row.task, hold: managed };

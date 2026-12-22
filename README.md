@@ -10,7 +10,7 @@
 Task and backlog manager for agents — designed with [AXI](https://github.com/kunchenguid/axi) (Agent eXperience Interface).
 
 tasks-axi makes a tiny structured change to a human-readable backlog at near-zero output-token cost.
-It edits a hand-editable `backlog.md` in place with a byte-exact round-trip, so the markdown stays the source of truth while long task bodies never bloat a `list`.
+By default it edits a hand-editable `backlog.md` in place with a byte-exact round-trip, so the markdown stays the source of truth while long task bodies never bloat a `list`.
 It borrows the dependency-graph and ready-query model from [beads](https://github.com/gastownhall/beads), adds structured dispatch holds, and keeps the house style from its `*-axi` siblings - token-efficient TOON output, contextual next-step suggestions, idempotent mutations, and structured errors.
 
 ## Why
@@ -229,6 +229,28 @@ Do not bulk-rewrite live backlogs just to chase these tags; migrate only when to
 `add --blocked-by` and `block --by` require the referenced task to exist, and `rm` refuses to remove a task that still blocks active work.
 Single-task `mv` has the same protection; use multi-task `mv` to move its active dependents with it.
 
+## The kata backend
+
+With `backend = "kata"`, the same commands manage the issues of one local [Kata](https://katatracker.com) project instead of a `backlog.md`.
+It runs the `kata` CLI (tested with v0.27.0), so install kata and create the project with `kata init` first.
+Existing `backlog.md` tasks are not imported.
+
+- **Every issue in the project is a task**, including ones filed directly in kata; any closed issue, whatever the reason, is Done.
+  A task created by tasks-axi keeps the id you gave it; any other issue uses its kata short id, such as `x7k2`.
+- **`done` closes the issue as done.** The close message holds the task id, PR, report, and note.
+  Its evidence is the PR when you pass `--pr`; otherwise it is that message, recorded as `external`, which claims no test or review.
+  The PR and report are also added to the title and the note to the body.
+  If kata refuses to close the issue, for example because it has open subtasks, nothing changes.
+- **`ready` also follows kata's own blockers and dates.** Besides `blocked-by` tasks and holds, a task stays out of `ready` while it has an open blocker in another kata project, is marked `someday`, or is scheduled for a future date.
+  These appear as holds, but `unhold` refuses to clear them; change them in kata.
+  Issue owners are ignored, so an issue someone has claimed in kata can still be `ready`.
+- **`kata ready` does not know about tasks-axi state.** It can still list tasks that are in flight or held here.
+  `hold` adds a `held` label in kata, but adding that label by hand does not hold a task.
+- **`mv`, `prune`, `render`, and `public-followup` are unsupported** and fail with `UNSUPPORTED`.
+  `done` therefore never prunes, and Done tasks stay in the project.
+
+`update --archive-body` saves the replaced body as a kata comment, and `rm` soft-deletes the issue, which `kata restore` undoes.
+
 ## Configuration
 
 Backend and path are resolved in this order: `--backend` / `--file` flags passed after the command, then `TASKS_AXI_BACKEND` / `TASKS_AXI_FILE` env, then a project `.tasks.toml`, then `~/.tasks-axi/config.toml`, then the defaults.
@@ -244,16 +266,30 @@ archive = "data/done-archive.md"
 done_keep = 10
 ```
 
+```toml
+# or, to use kata
+backend = "kata"
+
+[kata]
+project = "my-project"
+```
+
 `archive` is optional; when omitted, pruned tasks are appended to `done-archive.md` next to the active backlog.
 Body replacements with `--archive-body` append superseded bodies to `note-archive.md` next to the active backlog.
 
+Every `[kata]` key is optional, and a project `.tasks.toml` overrides `~/.tasks-axi/config.toml` key by key.
+`bin` is the kata executable (default `kata`), `project` is the kata project name, and `workspace` is a directory whose `.kata.toml` names the project.
+Without `project` or `workspace`, kata uses the project bound to the current directory.
+The kata backend ignores `--file` and the `[markdown]` table.
+
 ## Backends
 
-P1 ships the **markdown** backend only, behind a narrow `Store` interface so additional backends slot in without touching the CLI layer.
+tasks-axi ships the **markdown** (default) and **kata** backends behind a narrow `Store` interface so additional backends slot in without touching the CLI layer.
 
 | Backend                | Status  |
 | ---------------------- | ------- |
 | markdown               | shipped |
+| kata                   | shipped |
 | sqlite                 | planned |
 | github / jira / linear | planned |
 

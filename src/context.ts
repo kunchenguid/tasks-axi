@@ -30,7 +30,7 @@ export function resolveTasksContext(
     throw new AxiError(
       `Unsupported backend "${config.backend}"`,
       "UNSUPPORTED",
-      ['Set `backend = "markdown"` in .tasks.toml, or omit --backend'],
+      ['Use "markdown" or "kata"'],
     );
   }
 
