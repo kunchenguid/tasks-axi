@@ -102,8 +102,9 @@ Move one or more tasks to a markdown backlog (--to), or to the store an existing
 directory is configured to use (--to-root).
 Between markdown files the move is atomic. With kata on either side, every task is
 copied before any original is removed.
-Kata comments (including bodies saved by update --archive-body), labels and parent
-links aren't copied. Comments stay on the soft-deleted source issue, which kata restore recovers.
+Moving out of kata does not copy comments (including bodies saved by
+update --archive-body), labels or parent links. Comments stay on the soft-deleted
+issue, which kata restore brings back.
 Pass a whole connected set (a blocker and its dependents) to move it together;
 their blocked-by links and reason strings are preserved byte-exact.
 Duplicate ids are ignored after their first occurrence.
@@ -664,9 +665,13 @@ export async function mvCommand(
       ],
     );
   if (to === undefined && root === undefined) {
-    throw new AxiError("--to <path-or-dir> is required", "VALIDATION_ERROR", [
-      "Name the destination backlog, e.g. `--to ../other/data/backlog.md`",
-    ]);
+    throw new AxiError(
+      "--to <path-or-dir> or --to-root <dir> is required",
+      "VALIDATION_ERROR",
+      [
+        "No tasks were moved; name the destination, e.g. `--to ../other/data/backlog.md` or `--to-root ../other`",
+      ],
+    );
   }
   requireNoUnknownFlags(args);
   const positionals = args.filter((arg) => !arg.startsWith("-"));
@@ -699,8 +704,11 @@ export async function mvCommand(
     resolve(targetPath) === resolve(config.path)
   ) {
     throw new AxiError(
-      "--to resolves to the current backlog",
+      "The destination is the current backlog",
       "VALIDATION_ERROR",
+      [
+        "No tasks were moved; name a different destination with `--to` or `--to-root`",
+      ],
     );
   }
 
@@ -751,6 +759,9 @@ async function copyTasks(
       throw new AxiError(
         `Task "${id}" already exists in the destination backlog`,
         "CONFLICT",
+        [
+          "No tasks were moved; leave this task out, or check that the source and destination are not the same kata project",
+        ],
       );
   }
   requireNoSplitDeps(originals, destination, ids);
@@ -815,8 +826,11 @@ async function copyTasks(
         )
       )
         throw new AxiError(
-          `Task "${task.id}" changed during the move`,
+          `Task "${task.id}" was changed or removed in the source during the move`,
           "CONFLICT",
+          [
+            "The copies were removed from the destination and the source was left as it is; check it, then run `mv` again",
+          ],
         );
     }
     while (copies.length) {
@@ -834,7 +848,7 @@ async function copyTasks(
         `Move partially completed; every task is in the destination, but these may still be in the source: ${copies.join(", ")}`,
         "CONFLICT",
         [
-          "Check the source and remove remaining duplicates with `tasks-axi rm`, last listed first; do not run `mv` again",
+          "Remove any that are still in the source with `tasks-axi rm`, last listed first; do not run `mv` again",
           `Source removal failed: ${String(error)}`,
         ],
       );

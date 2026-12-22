@@ -244,9 +244,9 @@ Existing `backlog.md` tasks are not imported.
 - **`ready` also follows kata's own blockers and dates.** A task with an open blocker in another kata project, marked `someday`, or not yet released by its kata schedule shows as held; change that in kata, because `unhold` refuses to.
 - **`rm` soft-deletes the issue**, which `kata restore` undoes. It also refuses a task that blocks an open issue in another kata project.
 - **`update --archive-body`** saves the replaced body as a kata comment.
-- **`mv` to or from kata copies every task, then removes the originals.** If a step fails before any original is gone, `mv` removes the copies and names any it could not remove. After that, it keeps the copies and lists the ids that may still be in the source.
-  Kata comments (including bodies saved by `update --archive-body`), labels and parent links aren't copied. Comments stay on the soft-deleted source issue, which `kata restore` recovers.
+- **`mv` to or from kata copies every task, then removes the originals.** If a step fails and no original has been removed, `mv` removes the copies and names any it could not remove. If one has, or `mv` cannot tell, it keeps the copies and lists the ids that may still be in the source.
   It refuses dependency cycles and, when moving into kata, Done tasks, public follow-ups, and dependencies other than `blocked-by`.
+  Moving out of kata does not copy comments (including bodies saved by `update --archive-body`), labels or parent links. Comments stay on the soft-deleted issue, which `kata restore` brings back.
 - **`prune`, `render`, and `public-followup`** fail with `UNSUPPORTED`, and `done` never prunes.
 - **Bad `tasks_axi.*` metadata stops every command.** If two issues share a task id, or `tasks_axi.id`, `tasks_axi.state`, `tasks_axi.data` (including a `public-followup` kind), or a hold's `tasks_axi.hold_until` is invalid, the error names the issue; fix it with `kata meta set`.
 

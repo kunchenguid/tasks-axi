@@ -222,7 +222,9 @@ function requireNoExternalDependents(
       `Task "${id}" is still blocking ${peer.qualified_id}`,
       "VALIDATION_ERROR",
       [
-        `${moving ? "No tasks were moved. " : ""}Unlink ${peer.qualified_id} in kata first`,
+        moving
+          ? `No tasks were moved; unlink ${peer.qualified_id} in kata, then run \`mv\` again`
+          : `The task was not removed; unlink ${peer.qualified_id} in kata first`,
       ],
     );
 }
@@ -325,9 +327,9 @@ export class KataStore implements Store {
       if (!movingIds?.includes(task.id)) continue;
       if (native && task.state !== "done")
         throw new AxiError(
-          `Cannot move "${task.id}": ${native.reason}`,
+          `Cannot move "${task.id}" while it is ${native.reason}`,
           "UNSUPPORTED",
-          ["No tasks were moved. Clear this gate in kata first"],
+          ["No tasks were moved; change that in kata, then run `mv` again"],
         );
       requireNoExternalDependents(task.id, blocks, true);
     }
