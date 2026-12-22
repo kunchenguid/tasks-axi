@@ -400,15 +400,7 @@ export class MarkdownStore implements Store {
   }
 
   async list(query: TaskQuery): Promise<{ items: Task[]; total: number }> {
-    let items = this.allTasks(this.load());
-    if (query.state) items = items.filter((t) => t.state === query.state);
-    if (query.repo) items = items.filter((t) => t.repo === query.repo);
-    if (query.kind) items = items.filter((t) => t.kind === query.kind);
-    const total = items.length;
-    if (query.limit !== undefined && query.limit >= 0) {
-      items = items.slice(0, query.limit);
-    }
-    return { items, total };
+    return queryTasks(this.allTasks(this.load()), query);
   }
 
   // -------------------------------------------------------------------------
@@ -1153,6 +1145,17 @@ export class MarkdownStore implements Store {
       return count;
     });
   }
+}
+
+export function queryTasks(items: Task[], query: TaskQuery) {
+  if (query.state) items = items.filter((t) => t.state === query.state);
+  if (query.repo) items = items.filter((t) => t.repo === query.repo);
+  if (query.kind) items = items.filter((t) => t.kind === query.kind);
+  const total = items.length;
+  if (query.limit !== undefined && query.limit >= 0) {
+    items = items.slice(0, query.limit);
+  }
+  return { items, total };
 }
 
 export function requireNoActiveDependents(tasks: Task[], id: string) {

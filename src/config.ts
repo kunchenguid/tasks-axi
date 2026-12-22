@@ -96,8 +96,7 @@ export function parseConfigToml(src: string): TomlConfig {
     }
     if (table === "kata") {
       config.kata ??= {};
-      if (key === "bin" || key === "project" || key === "workspace")
-        config.kata[key] = requireTomlString(value, source);
+      config.kata[key as keyof KataConfig] = requireTomlString(value, source);
       continue;
     }
     config.markdown ??= {};

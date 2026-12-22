@@ -1,3 +1,6 @@
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { withLock } from "../../src/backends/lock.js";
 import { describe, it, expect } from "vitest";
 import { KataStore } from "../../src/backends/kata.js";
 import {
@@ -38,7 +41,7 @@ function issue(id: string, title: string) {
   };
 }
 
-function fixture() {
+function fixture(failOnce?: string) {
   const issues: ReturnType<typeof issue>[] = [];
   const writes: string[] = [];
   const comments: string[] = [];
@@ -81,6 +84,10 @@ function fixture() {
         return ok({ issues });
       }
       writes.push(cmd);
+      if (cmd === failOnce) {
+        failOnce = undefined;
+        return fail("interrupted");
+      }
       expect(args).toContain("--");
       const [ref, key, val] = args.slice(args.indexOf("--") + 1);
       const lookup = (id: string) => issues.find((i) => i.qualified_id === id)!;
@@ -160,6 +167,81 @@ function fixture() {
 }
 
 describe("kata backend", () => {
+  it.each(["tasks_axi.data", "tasks_axi.state"])(
+    "identifies invalid %s",
+    async (key) => {
+      const { ctx, issues } = fixture();
+      issues.push(issue("abc", "Ship"));
+      issues[0].metadata[key] = "bad";
+      await expect(ctx.store.list({})).rejects.toThrow(`${key} on fm#abc`);
+    },
+  );
+
+  it("names both issues sharing a task id", async () => {
+    const { ctx, issues } = fixture();
+    issues.push(issue("abc", "Ship"), issue("def", "Other"));
+    for (const i of issues) i.metadata["tasks_axi.id"] = "shared";
+    await expect(ctx.store.list({})).rejects.toThrow(/shared.*fm#abc.*fm#def/);
+  });
+
+  it.each([
+    ["--report", "notes.txt"],
+    ["--pr", "https://github.com/org/repo/issues/1"],
+  ])("rejects invalid %s before closing", async (flag, value) => {
+    const { ctx, issues, writes } = fixture();
+    issues.push(issue("abc", "Ship"));
+    await expect(doneCommand(["abc", flag, value], ctx)).rejects.toMatchObject({
+      code: "VALIDATION_ERROR",
+    });
+    expect(writes).toEqual([]);
+  });
+
+  it("repairs a hold after label failure", async () => {
+    const { ctx, issues } = fixture("label");
+    issues.push(issue("abc", "Ship"));
+    const args = ["abc", "--reason", "wait", "--until", "2099-01-01"];
+    await expect(holdCommand(args, ctx)).rejects.toThrow("interrupted");
+    expect((await ctx.store.get("abc"))?.hold).toBeUndefined();
+    await holdCommand(args, ctx);
+    expect(issues[0].labels).toEqual(["held"]);
+    expect((await ctx.store.get("abc"))?.hold).toMatchObject({
+      reason: "wait",
+      until: "2099-01-01",
+    });
+  });
+
+  it("reads the issue after a competing writer releases the lock", async () => {
+    const { ctx, issues } = fixture();
+    issues.push(issue("abc", "Ship"));
+    let pending: Promise<unknown>;
+    await withLock(join(tmpdir(), "tasks-axi-kata"), () => {
+      pending = ctx.store.update("abc", { addBodyLines: ["second"] });
+      issues[0].body = "first";
+    });
+    await pending!;
+    expect(issues[0].body).toBe("first\nsecond");
+  });
+
+  it("serializes duplicate creates and note appends", async () => {
+    const {
+      ctx: { store },
+      issues,
+    } = fixture();
+    const create = () => store.create({ id: "abc", title: "Ship" });
+    const results = await Promise.allSettled([create(), create()]);
+    expect(results.map((r) => r.status).sort()).toEqual([
+      "fulfilled",
+      "rejected",
+    ]);
+    expect(issues).toHaveLength(1);
+    await Promise.all(
+      ["first", "second"].map((note) =>
+        store.update("abc", { addBodyLines: [note] }),
+      ),
+    );
+    expect(issues[0].body.split("\n").sort()).toEqual(["first", "second"]);
+  });
+
   it("keeps the caller id and typed fields through firstmate's lifecycle", async () => {
     const { ctx, issues } = fixture();
     await addCommand(
@@ -192,6 +274,7 @@ describe("kata backend", () => {
     await unholdCommand(["fm-a"], ctx);
     expect(issues[0].labels).toEqual([]);
     await doneCommand(["fm-a", "--report", "data/fm-a/report.md"], ctx);
+    expect(issues[0].metadata["tasks_axi.state"]).toBe("queued");
     expect(await ctx.store.get("fm-a")).toMatchObject({
       id: "fm-a",
       kind: "ship",
