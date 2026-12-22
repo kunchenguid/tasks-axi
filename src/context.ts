@@ -1,3 +1,4 @@
+import { KataStore } from "./backends/kata.js";
 import { MarkdownStore } from "./backends/markdown.js";
 import { type ConfigOverrides, type ResolvedConfig, resolveConfig } from "./config.js";
 import { AxiError } from "./errors.js";
@@ -21,18 +22,20 @@ export function resolveTasksContext(
 ): TasksContext {
   const config = resolveConfig(overrides);
 
-  if (config.backend !== "markdown") {
+  if (config.backend !== "markdown" && !config.kata) {
     throw new AxiError(
-      `Unsupported backend "${config.backend}" — P1 ships the markdown backend only`,
+      `Unsupported backend "${config.backend}"`,
       "UNSUPPORTED",
-      ['Set `backend = "markdown"` in .tasks.toml, or omit --backend'],
+      ['Use "markdown" or "kata"'],
     );
   }
 
-  const store = new MarkdownStore({
-    path: config.path,
-    ...(config.archivePath ? { archivePath: config.archivePath } : {}),
-  });
+  const store = config.kata
+    ? new KataStore(config.kata)
+    : new MarkdownStore({
+        path: config.path,
+        ...(config.archivePath ? { archivePath: config.archivePath } : {}),
+      });
   return {
     store,
     config,

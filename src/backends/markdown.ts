@@ -69,7 +69,7 @@ const HEADERS: Record<State, string> = {
   queued: "## Queued",
   done: "## Done",
 };
-const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+export const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const DEP_REASON_EDGE_MARKER_RE =
   /(?:^|\s)(?:blocked-by|parent|discovered-from):\s/;
 
@@ -245,7 +245,7 @@ function normalizeDep(ownerId: string, dep: Dep): Dep {
   return checked;
 }
 
-function appendTitleLink(title: string, link: TaskLink): string {
+export function appendTitleLink(title: string, link: TaskLink): string {
   const { url } = normalizeTypedLink(link);
   if (deriveLinks(title).some((link) => link.url === url)) return title;
   return normalizeTitle(`${title} ${url}`);
@@ -394,43 +394,13 @@ export class MarkdownStore implements Store {
     }
   }
 
-  private activeDependents(doc: BacklogDoc, id: string): string[] {
-    return this.allTasks(doc)
-      .filter(
-        (task) =>
-          task.state !== "done" &&
-          task.deps.some((dep) => dep.type === "blocked-by" && dep.id === id),
-      )
-      .map((task) => task.id);
-  }
-
-  private requireNoActiveDependents(doc: BacklogDoc, id: string): void {
-    const dependents = this.activeDependents(doc, id);
-    if (dependents.length === 0) return;
-    throw new AxiError(
-      `Task "${id}" is still blocking active tasks: ${dependents.join(", ")}`,
-      "VALIDATION_ERROR",
-      [
-        `Unblock them first, e.g. \`tasks-axi unblock ${dependents[0]} --by ${id}\``,
-      ],
-    );
-  }
-
   async get(id: string): Promise<Task | null> {
     const found = this.findEntry(this.load(), id);
     return found ? found.entry.task : null;
   }
 
   async list(query: TaskQuery): Promise<{ items: Task[]; total: number }> {
-    let items = this.allTasks(this.load());
-    if (query.state) items = items.filter((t) => t.state === query.state);
-    if (query.repo) items = items.filter((t) => t.repo === query.repo);
-    if (query.kind) items = items.filter((t) => t.kind === query.kind);
-    const total = items.length;
-    if (query.limit !== undefined && query.limit >= 0) {
-      items = items.slice(0, query.limit);
-    }
-    return { items, total };
+    return queryTasks(this.allTasks(this.load()), query);
   }
 
   // -------------------------------------------------------------------------
@@ -639,25 +609,10 @@ export class MarkdownStore implements Store {
       const found = this.findEntry(doc, id);
       if (!found) throw new AxiError(`Task "${id}" not found`, "NOT_FOUND");
       const task = found.entry.task;
-      if (
-        isPublicFollowupTask(task) &&
-        (patch.title !== undefined ||
-          patch.body !== undefined ||
-          patch.archiveBody ||
-          (patch.addBodyLines?.length ?? 0) > 0 ||
-          (patch.addLinks?.length ?? 0) > 0 ||
-          patch.hold !== undefined)
-      ) {
-        throw new AxiError(
-          "Public-followup content and holds cannot change through generic update",
-          "VALIDATION_ERROR",
-          ["Create a successor obligation when the public promise changes"],
-        );
-      }
-      const nextBody =
-        patch.body !== undefined ? patch.body || undefined : task.body;
       const supersededBody =
-        patch.archiveBody && patch.body !== undefined && task.body !== nextBody
+        patch.archiveBody &&
+        patch.body !== undefined &&
+        task.body !== (patch.body || undefined)
           ? task.body
           : undefined;
       const archivedTask =
@@ -670,94 +625,9 @@ export class MarkdownStore implements Store {
             }
           : undefined;
 
-      const changed: TaskUpdateChange[] = [];
-      const markChanged = (field: TaskUpdateChange) => {
-        if (!changed.includes(field)) changed.push(field);
-      };
-      if (patch.title !== undefined) {
-        const title = normalizeTitle(patch.title);
-        if (task.title !== title) {
-          task.title = title;
-          markChanged("title");
-        }
-      }
-      if (patch.body !== undefined && task.body !== nextBody) {
-        task.body = nextBody;
-        markChanged("body");
-      }
-      for (const line of patch.addBodyLines ?? []) {
-        if (line !== "" && !bodyHasLine(task.body, line)) {
-          task.body = addBodyLine(task.body, line);
-          markChanged("body");
-        }
-      }
-      if (patch.repo !== undefined) {
-        const repo = normalizeTagValue(patch.repo, "repo");
-        if (task.repo !== repo) {
-          if (repo === undefined) {
-            delete task.repo;
-          } else {
-            task.repo = repo;
-          }
-          markChanged("repo");
-        }
-      }
-      if (patch.kind !== undefined) {
-        const kind = normalizeTagValue(patch.kind, "kind");
-        if (
-          task.kind === PUBLIC_FOLLOWUP_KIND ||
-          kind === PUBLIC_FOLLOWUP_KIND
-        ) {
-          throw new AxiError(
-            "Public-followup kind cannot be changed through generic update",
-            "VALIDATION_ERROR",
-            ["Use the dedicated `tasks-axi public-followup` commands"],
-          );
-        }
-        if (task.kind !== kind) {
-          if (kind === undefined) {
-            delete task.kind;
-          } else {
-            task.kind = kind;
-          }
-          markChanged("kind");
-        }
-      }
-      if (patch.hold !== undefined) {
-        const hold = normalizeHold(patch.hold ?? undefined);
-        if (!sameHold(task.hold, hold)) {
-          if (hold) {
-            task.hold = hold;
-          } else {
-            delete task.hold;
-          }
-          markChanged("hold");
-        }
-      }
-      if (patch.priority !== undefined) {
-        const priority = normalizePriority(patch.priority);
-        if (task.priority !== priority) {
-          task.priority = priority;
-          markChanged("priority");
-        }
-      }
-      if (patch.meta) {
-        const meta = { ...task.meta, ...patch.meta };
-        if (!sameMeta(task.meta, meta)) {
-          task.meta = meta;
-          markChanged("meta");
-        }
-      }
-      for (const link of patch.addLinks ?? []) {
-        const title = appendTitleLink(task.title, link);
-        if (task.title !== title) {
-          task.title = title;
-          markChanged("links");
-        }
-      }
+      const changed = applyPatch(task, patch);
       if (changed.length === 0) return { task, changed };
 
-      task.links = deriveLinks(task.title);
       task.updated = this.now();
       found.entry.dirty = true;
       let archiveRestorePoint: ArchiveRestorePoint | undefined;
@@ -767,7 +637,7 @@ export class MarkdownStore implements Store {
           this.noteArchivePath,
         );
         this.appendNoteArchive(renderTaskLines(archivedTask));
-        markChanged("archive");
+        changed.push("archive");
       }
       try {
         this.persist(loaded);
@@ -799,7 +669,7 @@ export class MarkdownStore implements Store {
           ["Record a posted receipt or Captain-approved waiver first"],
         );
       }
-      this.requireNoActiveDependents(doc, id);
+      requireNoActiveDependents(this.allTasks(doc), id);
       found.section.entries.splice(found.index, 1);
       this.persist(loaded);
       return task;
@@ -1275,4 +1145,151 @@ export class MarkdownStore implements Store {
       return count;
     });
   }
+}
+
+export function queryTasks(items: Task[], query: TaskQuery) {
+  if (query.state) items = items.filter((t) => t.state === query.state);
+  if (query.repo) items = items.filter((t) => t.repo === query.repo);
+  if (query.kind) items = items.filter((t) => t.kind === query.kind);
+  const total = items.length;
+  if (query.limit !== undefined && query.limit >= 0) {
+    items = items.slice(0, query.limit);
+  }
+  return { items, total };
+}
+
+export function requireNoActiveDependents(tasks: Task[], id: string) {
+  const dependents = tasks
+    .filter(
+      (task) =>
+        task.state !== "done" &&
+        task.deps.some((dep) => dep.type === "blocked-by" && dep.id === id),
+    )
+    .map((task) => task.id);
+  if (dependents.length === 0) return;
+  throw new AxiError(
+    `Task "${id}" is still blocking active tasks: ${dependents.join(", ")}`,
+    "VALIDATION_ERROR",
+    [
+      `Unblock them first, e.g. \`tasks-axi unblock ${dependents[0]} --by ${id}\``,
+    ],
+  );
+}
+
+export function doneMetadataPatch(
+  pr: string | undefined,
+  report: string | undefined,
+  note: string | undefined,
+): TaskPatch {
+  const patch: TaskPatch = {};
+  const addLinks: TaskLink[] = [];
+  if (pr !== undefined) addLinks.push({ kind: "pr", url: pr });
+  if (report !== undefined) addLinks.push({ kind: "report", url: report });
+  if (addLinks.length > 0) patch.addLinks = addLinks;
+  if (note !== undefined) patch.addBodyLines = [note];
+  return patch;
+}
+
+export function applyPatch(task: Task, patch: TaskPatch): TaskUpdateChange[] {
+  if (
+    isPublicFollowupTask(task) &&
+    (patch.title !== undefined ||
+      patch.body !== undefined ||
+      patch.archiveBody ||
+      (patch.addBodyLines?.length ?? 0) > 0 ||
+      (patch.addLinks?.length ?? 0) > 0 ||
+      patch.hold !== undefined)
+  ) {
+    throw new AxiError(
+      "Public-followup content and holds cannot change through generic update",
+      "VALIDATION_ERROR",
+      ["Create a successor obligation when the public promise changes"],
+    );
+  }
+  const nextBody =
+    patch.body !== undefined ? patch.body || undefined : task.body;
+  const changed: TaskUpdateChange[] = [];
+  const markChanged = (field: TaskUpdateChange) => {
+    if (!changed.includes(field)) changed.push(field);
+  };
+  if (patch.title !== undefined) {
+    const title = normalizeTitle(patch.title);
+    if (task.title !== title) {
+      task.title = title;
+      markChanged("title");
+    }
+  }
+  if (patch.body !== undefined && task.body !== nextBody) {
+    task.body = nextBody;
+    markChanged("body");
+  }
+  for (const line of patch.addBodyLines ?? []) {
+    if (line !== "" && !bodyHasLine(task.body, line)) {
+      task.body = addBodyLine(task.body, line);
+      markChanged("body");
+    }
+  }
+  if (patch.repo !== undefined) {
+    const repo = normalizeTagValue(patch.repo, "repo");
+    if (task.repo !== repo) {
+      if (repo === undefined) {
+        delete task.repo;
+      } else {
+        task.repo = repo;
+      }
+      markChanged("repo");
+    }
+  }
+  if (patch.kind !== undefined) {
+    const kind = normalizeTagValue(patch.kind, "kind");
+    if (task.kind === PUBLIC_FOLLOWUP_KIND || kind === PUBLIC_FOLLOWUP_KIND) {
+      throw new AxiError(
+        "Public-followup kind cannot be changed through generic update",
+        "VALIDATION_ERROR",
+        ["Use the dedicated `tasks-axi public-followup` commands"],
+      );
+    }
+    if (task.kind !== kind) {
+      if (kind === undefined) {
+        delete task.kind;
+      } else {
+        task.kind = kind;
+      }
+      markChanged("kind");
+    }
+  }
+  if (patch.hold !== undefined) {
+    const hold = normalizeHold(patch.hold ?? undefined);
+    if (!sameHold(task.hold, hold)) {
+      if (hold) {
+        task.hold = hold;
+      } else {
+        delete task.hold;
+      }
+      markChanged("hold");
+    }
+  }
+  if (patch.priority !== undefined) {
+    const priority = normalizePriority(patch.priority);
+    if (task.priority !== priority) {
+      task.priority = priority;
+      markChanged("priority");
+    }
+  }
+  if (patch.meta) {
+    const meta = { ...task.meta, ...patch.meta };
+    if (!sameMeta(task.meta, meta)) {
+      task.meta = meta;
+      markChanged("meta");
+    }
+  }
+  for (const link of patch.addLinks ?? []) {
+    const title = appendTitleLink(task.title, link);
+    if (task.title !== title) {
+      task.title = title;
+      markChanged("links");
+    }
+  }
+  if (changed.length) task.links = deriveLinks(task.title);
+  return changed;
 }

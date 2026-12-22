@@ -14,8 +14,7 @@ export interface ReadyOptions extends DateGatedOptions {
   includeHeld?: boolean;
 }
 
-export function currentLocalDate(): string {
-  const d = new Date();
+export function currentLocalDate(d = new Date()): string {
   const month = String(d.getMonth() + 1).padStart(2, "0");
   const day = String(d.getDate()).padStart(2, "0");
   return `${d.getFullYear()}-${month}-${day}`;
