@@ -16,6 +16,7 @@ import type {
   TransitionOpts,
 } from "../model.js";
 import { validateId } from "../id.js";
+import { PUBLIC_FOLLOWUP_KIND } from "../public-followup.js";
 import type { Store } from "../store.js";
 import {
   applyPatch,
@@ -99,7 +100,12 @@ function projectIssue(issue: Issue, ids: Map<string, string>): Row {
   let fields;
   try {
     fields = JSON.parse(String(m["tasks_axi.data"] ?? "{}"));
-    if (!fields || typeof fields !== "object" || Array.isArray(fields))
+    if (
+      !fields ||
+      typeof fields !== "object" ||
+      Array.isArray(fields) ||
+      fields.kind === PUBLIC_FOLLOWUP_KIND
+    )
       throw new Error();
   } catch {
     throw new AxiError(

@@ -178,6 +178,16 @@ describe("kata backend", () => {
     },
   );
 
+  it("rejects a stored public-followup kind", async () => {
+    const { ctx, issues } = fixture();
+    issues.push(issue("abc", "Ship"));
+    issues[0].metadata["tasks_axi.data"] = '{"kind":"public-followup"}';
+    await expect(ctx.store.list({})).rejects.toMatchObject({
+      code: "VALIDATION_ERROR",
+      message: "Invalid tasks_axi.data on fm#abc",
+    });
+  });
+
   it.each(["", "bad id"])("rejects stored id %j", async (id) => {
     const { ctx, issues } = fixture();
     issues.push(issue("abc", "Ship"));
