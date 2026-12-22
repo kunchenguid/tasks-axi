@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   appendFileSync,
   mkdirSync,
@@ -6,7 +7,7 @@ import {
   unlinkSync,
 } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { AxiError } from "../errors.js";
+import { AxiError, partialMoveError } from "../errors.js";
 import { validateDependencyId, validateId } from "../id.js";
 import type {
   Dep,
@@ -69,7 +70,7 @@ const HEADERS: Record<State, string> = {
   queued: "## Queued",
   done: "## Done",
 };
-const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+export const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const DEP_REASON_EDGE_MARKER_RE =
   /(?:^|\s)(?:blocked-by|parent|discovered-from):\s/;
 
@@ -245,7 +246,7 @@ function normalizeDep(ownerId: string, dep: Dep): Dep {
   return checked;
 }
 
-function appendTitleLink(title: string, link: TaskLink): string {
+export function appendTitleLink(title: string, link: TaskLink): string {
   const { url } = normalizeTypedLink(link);
   if (deriveLinks(title).some((link) => link.url === url)) return title;
   return normalizeTitle(`${title} ${url}`);
@@ -279,7 +280,7 @@ function sameMeta(
   );
 }
 
-function taskToInput(task: Task): TaskInput {
+export function taskToInput(task: Task): TaskInput {
   const input: TaskInput = {
     id: task.id,
     title: task.title,
@@ -299,6 +300,12 @@ function taskToInput(task: Task): TaskInput {
   }
   if (task.meta) input.meta = { ...task.meta };
   return input;
+}
+
+// Refuses a write that would leave the backlog unreadable.
+function requireReadable(source: string) {
+  parseBacklog(source);
+  return source;
 }
 
 export class MarkdownStore implements Store {
@@ -394,43 +401,13 @@ export class MarkdownStore implements Store {
     }
   }
 
-  private activeDependents(doc: BacklogDoc, id: string): string[] {
-    return this.allTasks(doc)
-      .filter(
-        (task) =>
-          task.state !== "done" &&
-          task.deps.some((dep) => dep.type === "blocked-by" && dep.id === id),
-      )
-      .map((task) => task.id);
-  }
-
-  private requireNoActiveDependents(doc: BacklogDoc, id: string): void {
-    const dependents = this.activeDependents(doc, id);
-    if (dependents.length === 0) return;
-    throw new AxiError(
-      `Task "${id}" is still blocking active tasks: ${dependents.join(", ")}`,
-      "VALIDATION_ERROR",
-      [
-        `Unblock them first, e.g. \`tasks-axi unblock ${dependents[0]} --by ${id}\``,
-      ],
-    );
-  }
-
   async get(id: string): Promise<Task | null> {
     const found = this.findEntry(this.load(), id);
     return found ? found.entry.task : null;
   }
 
   async list(query: TaskQuery): Promise<{ items: Task[]; total: number }> {
-    let items = this.allTasks(this.load());
-    if (query.state) items = items.filter((t) => t.state === query.state);
-    if (query.repo) items = items.filter((t) => t.repo === query.repo);
-    if (query.kind) items = items.filter((t) => t.kind === query.kind);
-    const total = items.length;
-    if (query.limit !== undefined && query.limit >= 0) {
-      items = items.slice(0, query.limit);
-    }
-    return { items, total };
+    return queryTasks(this.allTasks(this.load()), query);
   }
 
   // -------------------------------------------------------------------------
@@ -489,7 +466,7 @@ export class MarkdownStore implements Store {
 
   private persist(loaded: LoadedBacklogDoc): void {
     this.assertUnchanged(loaded);
-    atomicWrite(this.path, renderBacklog(loaded.doc));
+    atomicWrite(this.path, requireReadable(renderBacklog(loaded.doc)));
   }
 
   private removeCreatedTask(id: string): void {
@@ -498,30 +475,6 @@ export class MarkdownStore implements Store {
     if (!found) return;
     found.section.entries.splice(found.index, 1);
     this.persist(loaded);
-  }
-
-  private partialMoveError(
-    id: string,
-    originalError: unknown,
-    rollbackError: unknown,
-  ): AxiError {
-    const originalMessage =
-      originalError instanceof Error
-        ? originalError.message
-        : String(originalError);
-    const rollbackMessage =
-      rollbackError instanceof Error
-        ? rollbackError.message
-        : String(rollbackError);
-    return new AxiError(
-      `Move of "${id}" partially completed; task now exists in both backlogs`,
-      "CONFLICT",
-      [
-        "Remove the duplicate from the destination backlog manually before retrying",
-        `Source removal failed: ${originalMessage}`,
-        `Destination rollback failed: ${rollbackMessage}`,
-      ],
-    );
   }
 
   private taskFromInput(input: TaskInput): Task {
@@ -628,7 +581,7 @@ export class MarkdownStore implements Store {
         task.state === "in_flight",
       );
       this.persist(loaded);
-      return task;
+      return this.findEntry(this.load(), task.id)!.entry.task;
     });
   }
 
@@ -639,25 +592,10 @@ export class MarkdownStore implements Store {
       const found = this.findEntry(doc, id);
       if (!found) throw new AxiError(`Task "${id}" not found`, "NOT_FOUND");
       const task = found.entry.task;
-      if (
-        isPublicFollowupTask(task) &&
-        (patch.title !== undefined ||
-          patch.body !== undefined ||
-          patch.archiveBody ||
-          (patch.addBodyLines?.length ?? 0) > 0 ||
-          (patch.addLinks?.length ?? 0) > 0 ||
-          patch.hold !== undefined)
-      ) {
-        throw new AxiError(
-          "Public-followup content and holds cannot change through generic update",
-          "VALIDATION_ERROR",
-          ["Create a successor obligation when the public promise changes"],
-        );
-      }
-      const nextBody =
-        patch.body !== undefined ? patch.body || undefined : task.body;
       const supersededBody =
-        patch.archiveBody && patch.body !== undefined && task.body !== nextBody
+        patch.archiveBody &&
+        patch.body !== undefined &&
+        task.body !== (patch.body || undefined)
           ? task.body
           : undefined;
       const archivedTask =
@@ -670,94 +608,9 @@ export class MarkdownStore implements Store {
             }
           : undefined;
 
-      const changed: TaskUpdateChange[] = [];
-      const markChanged = (field: TaskUpdateChange) => {
-        if (!changed.includes(field)) changed.push(field);
-      };
-      if (patch.title !== undefined) {
-        const title = normalizeTitle(patch.title);
-        if (task.title !== title) {
-          task.title = title;
-          markChanged("title");
-        }
-      }
-      if (patch.body !== undefined && task.body !== nextBody) {
-        task.body = nextBody;
-        markChanged("body");
-      }
-      for (const line of patch.addBodyLines ?? []) {
-        if (line !== "" && !bodyHasLine(task.body, line)) {
-          task.body = addBodyLine(task.body, line);
-          markChanged("body");
-        }
-      }
-      if (patch.repo !== undefined) {
-        const repo = normalizeTagValue(patch.repo, "repo");
-        if (task.repo !== repo) {
-          if (repo === undefined) {
-            delete task.repo;
-          } else {
-            task.repo = repo;
-          }
-          markChanged("repo");
-        }
-      }
-      if (patch.kind !== undefined) {
-        const kind = normalizeTagValue(patch.kind, "kind");
-        if (
-          task.kind === PUBLIC_FOLLOWUP_KIND ||
-          kind === PUBLIC_FOLLOWUP_KIND
-        ) {
-          throw new AxiError(
-            "Public-followup kind cannot be changed through generic update",
-            "VALIDATION_ERROR",
-            ["Use the dedicated `tasks-axi public-followup` commands"],
-          );
-        }
-        if (task.kind !== kind) {
-          if (kind === undefined) {
-            delete task.kind;
-          } else {
-            task.kind = kind;
-          }
-          markChanged("kind");
-        }
-      }
-      if (patch.hold !== undefined) {
-        const hold = normalizeHold(patch.hold ?? undefined);
-        if (!sameHold(task.hold, hold)) {
-          if (hold) {
-            task.hold = hold;
-          } else {
-            delete task.hold;
-          }
-          markChanged("hold");
-        }
-      }
-      if (patch.priority !== undefined) {
-        const priority = normalizePriority(patch.priority);
-        if (task.priority !== priority) {
-          task.priority = priority;
-          markChanged("priority");
-        }
-      }
-      if (patch.meta) {
-        const meta = { ...task.meta, ...patch.meta };
-        if (!sameMeta(task.meta, meta)) {
-          task.meta = meta;
-          markChanged("meta");
-        }
-      }
-      for (const link of patch.addLinks ?? []) {
-        const title = appendTitleLink(task.title, link);
-        if (task.title !== title) {
-          task.title = title;
-          markChanged("links");
-        }
-      }
+      const changed = applyPatch(task, patch);
       if (changed.length === 0) return { task, changed };
 
-      task.links = deriveLinks(task.title);
       task.updated = this.now();
       found.entry.dirty = true;
       let archiveRestorePoint: ArchiveRestorePoint | undefined;
@@ -767,7 +620,7 @@ export class MarkdownStore implements Store {
           this.noteArchivePath,
         );
         this.appendNoteArchive(renderTaskLines(archivedTask));
-        markChanged("archive");
+        changed.push("archive");
       }
       try {
         this.persist(loaded);
@@ -781,13 +634,17 @@ export class MarkdownStore implements Store {
     });
   }
 
-  async remove(id: string): Promise<Task> {
+  async remove(id: string, expected?: Task): Promise<Task> {
     return withLock(this.path, () => {
       const loaded = this.loadForUpdate();
       const { doc } = loaded;
       const found = this.findEntry(doc, id);
       if (!found) throw new AxiError(`Task "${id}" not found`, "NOT_FOUND");
       const task = found.entry.task;
+      if (expected && !isDeepStrictEqual(task, expected))
+        throw new AxiError(`Task "${id}" changed during the move`, "CONFLICT", [
+          "No tasks were moved; check the task, then run `mv` again",
+        ]);
       if (
         isPublicFollowupTask(task) &&
         task.public_followup &&
@@ -799,7 +656,7 @@ export class MarkdownStore implements Store {
           ["Record a posted receipt or Captain-approved waiver first"],
         );
       }
-      this.requireNoActiveDependents(doc, id);
+      requireNoActiveDependents(this.allTasks(doc), id);
       found.section.entries.splice(found.index, 1);
       this.persist(loaded);
       return task;
@@ -847,7 +704,11 @@ export class MarkdownStore implements Store {
         }
       }
 
-      this.requireNoSplitDeps(doc, targetDoc, uniqueIds);
+      requireNoSplitDeps(
+        this.allTasks(doc),
+        target.allTasks(targetDoc),
+        uniqueIds,
+      );
 
       const moved: Task[] = [];
       for (const found of founds) {
@@ -876,77 +737,12 @@ export class MarkdownStore implements Store {
         try {
           for (const id of uniqueIds) target.removeCreatedTask(id);
         } catch (rollbackError) {
-          throw this.partialMoveError(
-            uniqueIds.join(", "),
-            error,
-            rollbackError,
-          );
+          throw partialMoveError(uniqueIds.join(", "), error, rollbackError);
         }
         throw error;
       }
       return moved;
     });
-  }
-
-  /**
-   * Refuse any move that would split a dependency edge across the two files. A
-   * moved item may not (a) leave an active dependent behind that is blocked-by
-   * it, nor (b) point at a blocker/parent that stays in the source and is
-   * absent from the destination. An edge wholly inside the moved set is fine
-   * because both endpoints travel together. Generalizes the single-id
-   * `requireNoActiveDependents` + destination `requireExistingDeps` guards so a
-   * connected set can move as one, while a stray endpoint is still named.
-   */
-  private requireNoSplitDeps(
-    doc: BacklogDoc,
-    targetDoc: BacklogDoc,
-    ids: string[],
-  ): void {
-    const movedSet = new Set(ids);
-
-    // (a) An active dependent left in the source would point across files at a
-    //     now-absent blocker. This is the single-id "still blocking" guard,
-    //     with in-set dependents excluded because they move too.
-    for (const id of ids) {
-      const stranded = this.allTasks(doc)
-        .filter(
-          (task) =>
-            !movedSet.has(task.id) &&
-            task.state !== "done" &&
-            task.deps.some((dep) => dep.type === "blocked-by" && dep.id === id),
-        )
-        .map((task) => task.id);
-      if (stranded.length > 0) {
-        throw new AxiError(
-          `Task "${id}" is still blocking active tasks: ${stranded.join(", ")}`,
-          "VALIDATION_ERROR",
-          [
-            `Move them together, or unblock them first, e.g. \`tasks-axi unblock ${stranded[0]} --by ${id}\``,
-          ],
-        );
-      }
-    }
-
-    // (b) A moved item's blocker must travel with it or already exist in the
-    //     destination; otherwise its `blocked-by` edge would dangle across
-    //     files. `findEntry` only reads the doc it is handed, so it is safe to
-    //     probe the target doc from the source store here.
-    for (const id of ids) {
-      const found = this.findEntry(doc, id);
-      if (!found) continue;
-      for (const dep of found.entry.task.deps) {
-        if (movedSet.has(dep.id)) continue;
-        if (this.findEntry(targetDoc, dep.id)) continue;
-        const label = dep.type === "blocked-by" ? "blocker" : "dependency";
-        throw new AxiError(
-          `Cannot move "${id}": its ${label} "${dep.id}" would be stranded (not in the moved set and absent from the destination)`,
-          "VALIDATION_ERROR",
-          [
-            `Add "${dep.id}" to the same \`mv\`, or move it to the destination first`,
-          ],
-        );
-      }
-    }
   }
 
   // -------------------------------------------------------------------------
@@ -1274,5 +1070,217 @@ export class MarkdownStore implements Store {
       this.persist(loaded);
       return count;
     });
+  }
+}
+
+export function queryTasks(items: Task[], query: TaskQuery) {
+  if (query.state) items = items.filter((t) => t.state === query.state);
+  if (query.repo) items = items.filter((t) => t.repo === query.repo);
+  if (query.kind) items = items.filter((t) => t.kind === query.kind);
+  const total = items.length;
+  if (query.limit !== undefined && query.limit >= 0) {
+    items = items.slice(0, query.limit);
+  }
+  return { items, total };
+}
+
+export function requireNoActiveDependents(tasks: Task[], id: string) {
+  const dependents = tasks
+    .filter(
+      (task) =>
+        task.state !== "done" &&
+        task.deps.some((dep) => dep.type === "blocked-by" && dep.id === id),
+    )
+    .map((task) => task.id);
+  if (dependents.length === 0) return;
+  throw new AxiError(
+    `Task "${id}" is still blocking active tasks: ${dependents.join(", ")}`,
+    "VALIDATION_ERROR",
+    [
+      `Unblock them first, e.g. \`tasks-axi unblock ${dependents[0]} --by ${id}\``,
+    ],
+  );
+}
+
+export function doneMetadataPatch(
+  pr: string | undefined,
+  report: string | undefined,
+  note: string | undefined,
+): TaskPatch {
+  const patch: TaskPatch = {};
+  const addLinks: TaskLink[] = [];
+  if (pr !== undefined) addLinks.push({ kind: "pr", url: pr });
+  if (report !== undefined) addLinks.push({ kind: "report", url: report });
+  if (addLinks.length > 0) patch.addLinks = addLinks;
+  if (note !== undefined) patch.addBodyLines = [note];
+  return patch;
+}
+
+export function applyPatch(task: Task, patch: TaskPatch): TaskUpdateChange[] {
+  if (
+    isPublicFollowupTask(task) &&
+    (patch.title !== undefined ||
+      patch.body !== undefined ||
+      patch.archiveBody ||
+      (patch.addBodyLines?.length ?? 0) > 0 ||
+      (patch.addLinks?.length ?? 0) > 0 ||
+      patch.hold !== undefined)
+  ) {
+    throw new AxiError(
+      "Public-followup content and holds cannot change through generic update",
+      "VALIDATION_ERROR",
+      ["Create a successor obligation when the public promise changes"],
+    );
+  }
+  const nextBody =
+    patch.body !== undefined ? patch.body || undefined : task.body;
+  const changed: TaskUpdateChange[] = [];
+  const markChanged = (field: TaskUpdateChange) => {
+    if (!changed.includes(field)) changed.push(field);
+  };
+  if (patch.title !== undefined) {
+    const title = normalizeTitle(patch.title);
+    if (task.title !== title) {
+      task.title = title;
+      markChanged("title");
+    }
+  }
+  if (patch.body !== undefined && task.body !== nextBody) {
+    task.body = nextBody;
+    markChanged("body");
+  }
+  for (const line of patch.addBodyLines ?? []) {
+    if (line !== "" && !bodyHasLine(task.body, line)) {
+      task.body = addBodyLine(task.body, line);
+      markChanged("body");
+    }
+  }
+  if (patch.repo !== undefined) {
+    const repo = normalizeTagValue(patch.repo, "repo");
+    if (task.repo !== repo) {
+      if (repo === undefined) {
+        delete task.repo;
+      } else {
+        task.repo = repo;
+      }
+      markChanged("repo");
+    }
+  }
+  if (patch.kind !== undefined) {
+    const kind = normalizeTagValue(patch.kind, "kind");
+    if (task.kind === PUBLIC_FOLLOWUP_KIND || kind === PUBLIC_FOLLOWUP_KIND) {
+      throw new AxiError(
+        "Public-followup kind cannot be changed through generic update",
+        "VALIDATION_ERROR",
+        ["Use the dedicated `tasks-axi public-followup` commands"],
+      );
+    }
+    if (task.kind !== kind) {
+      if (kind === undefined) {
+        delete task.kind;
+      } else {
+        task.kind = kind;
+      }
+      markChanged("kind");
+    }
+  }
+  if (patch.hold !== undefined) {
+    const hold = normalizeHold(patch.hold ?? undefined);
+    if (!sameHold(task.hold, hold)) {
+      if (hold) {
+        task.hold = hold;
+      } else {
+        delete task.hold;
+      }
+      markChanged("hold");
+    }
+  }
+  if (patch.priority !== undefined) {
+    const priority = normalizePriority(patch.priority);
+    if (task.priority !== priority) {
+      task.priority = priority;
+      markChanged("priority");
+    }
+  }
+  if (patch.meta) {
+    const meta = { ...task.meta, ...patch.meta };
+    if (!sameMeta(task.meta, meta)) {
+      task.meta = meta;
+      markChanged("meta");
+    }
+  }
+  for (const link of patch.addLinks ?? []) {
+    const title = appendTitleLink(task.title, link);
+    if (task.title !== title) {
+      task.title = title;
+      markChanged("links");
+    }
+  }
+  if (changed.length) task.links = deriveLinks(task.title);
+  return changed;
+}
+
+/**
+ * Refuse any move that would split a dependency edge across the two stores. A
+ * moved item may not (a) leave an active dependent behind that is blocked-by
+ * it, nor (b) point at a blocker/parent that stays in the source and is
+ * absent from the destination. An edge wholly inside the moved set is fine
+ * because both endpoints travel together. Generalizes the single-id
+ * `requireNoActiveDependents` + destination `requireExistingDeps` guards so a
+ * connected set can move as one, while a stray endpoint is still named.
+ */
+export function requireNoSplitDeps(
+  source: Task[],
+  target: Task[],
+  ids: string[],
+): void {
+  const movedSet = new Set(ids);
+
+  // (a) An active dependent left in the source would point across stores at a
+  //     now-absent blocker. This is the single-id "still blocking" guard,
+  //     with in-set dependents excluded because they move too.
+  for (const id of ids) {
+    const stranded = source
+      .filter(
+        (task) =>
+          !movedSet.has(task.id) &&
+          task.state !== "done" &&
+          task.deps.some((dep) => dep.type === "blocked-by" && dep.id === id),
+      )
+      .map((task) => task.id);
+    if (stranded.length > 0) {
+      throw new AxiError(
+        `Task "${id}" is still blocking active tasks: ${stranded.join(", ")}`,
+        "VALIDATION_ERROR",
+        [
+          `Move them together, or unblock them first, e.g. \`tasks-axi unblock ${stranded[0]} --by ${id}\``,
+        ],
+      );
+    }
+  }
+
+  // (b) A moved item's blocker must travel with it or already exist in the
+  //     destination; otherwise its `blocked-by` edge would dangle across
+  //     stores.
+  for (const id of ids) {
+    const found = source.find((t) => t.id === id);
+    if (!found) continue;
+    for (const dep of found.deps) {
+      if (movedSet.has(dep.id)) continue;
+      if (target.some((t) => t.id === dep.id)) continue;
+      const label = dep.type === "blocked-by" ? "blocker" : "dependency";
+      throw new AxiError(
+        `Cannot move "${id}": its ${label} "${dep.id}" would be stranded (not in the moved set and absent from the destination)`,
+        "VALIDATION_ERROR",
+        [
+          ...(dep.type === "blocked-by"
+            ? [
+                `No tasks were moved; if "${dep.id}" is Done, run \`tasks-axi unblock ${id} --by ${dep.id}\`, then run \`mv\` again`,
+              ]
+            : []),
+          `Add "${dep.id}" to the same \`mv\`, or move it to the destination first`,
+        ],
+      );
+    }
   }
 }

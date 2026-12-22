@@ -52,6 +52,7 @@ describe("parseConfigToml", () => {
     expect(() =>
       parseConfigToml("[markdown]\npath = data/backlog.md\n"),
     ).toThrow(/markdown\.path/);
+    expect(() => parseConfigToml("[kata]\nbin = 1")).toThrow(/kata\.bin/);
   });
 
   it("rejects an unterminated quoted value", () => {
@@ -174,4 +175,35 @@ describe("resolveConfig", () => {
       );
     },
   );
+});
+
+it("merges kata settings per key and defaults to the kata executable", () => {
+  writeFileSync(
+    join(dir, ".tasks.toml"),
+    'backend = "kata"\n[kata]\nproject = "firstmate"',
+  );
+  const options = { cwd: dir, home, env: {} };
+  expect(resolveConfig(options).kata).toEqual({
+    bin: "kata",
+    project: "firstmate",
+  });
+  mkdirSync(join(home, ".tasks-axi"));
+  writeFileSync(
+    join(home, ".tasks-axi", "config.toml"),
+    '[kata]\nbin = "wrapper"\nproject = "other"\nworkspace = "local"',
+  );
+  expect(resolveConfig(options).kata).toEqual({
+    bin: "wrapper",
+    project: "firstmate",
+    workspace: "local",
+  });
+  for (const key of ["bin", "project", "workspace"]) {
+    writeFileSync(
+      join(dir, ".tasks.toml"),
+      `backend = "kata"\n[kata]\n${key} = "  "`,
+    );
+    expect(() => resolveConfig(options)).toThrow(
+      `kata.${key} must not be empty`,
+    );
+  }
 });

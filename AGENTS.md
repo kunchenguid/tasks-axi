@@ -1,11 +1,11 @@
 # tasks-axi — agent notes
 
 Agent-ergonomic task/backlog CLI in the `*-axi` family, built on `axi-sdk-js` and mirroring `gh-axi`.
-P1 ships only the markdown backend behind a `Store` seam; sqlite (P2) and remote trackers (P3) are deferred.
+Markdown (default) and kata backends ship behind a `Store` seam; sqlite (P2) and remote trackers (P3) are deferred.
 
 ## Architecture
 
-The CLI layer never knows which backend is active — it only talks to the `Store` interface.
+The CLI layer never knows which backend is active — it only talks to the `Store` interface (`mv`, which moves between two markdown files through `MarkdownStore` directly, is the one exception).
 
 - `src/cli.ts` — `runAxiCli` wiring: `DESCRIPTION`, `TOP_HELP`, the verb→handler map (with aliases create/view/edit/delete/close), the optional `task` noun prefix, and the global `--backend` / `--file` flags (stripped before handlers, parsed for `resolveContext`).
 - `src/context.ts` — `resolveTasksContext` builds the backend `Store` + `ResolvedConfig`; every command receives this `TasksContext`.
@@ -13,7 +13,8 @@ The CLI layer never knows which backend is active — it only talks to the `Stor
 - `src/model.ts` — the `Task` data model (report §5).
 - `src/pr-url.ts` — `isPrUrl`, the one canonical PR-URL seam (GitHub `/pull/<n>` on github.com, Forgejo `/pulls/<n>` on any lowercase DNS host) shared by prose link derivation, `--pr` validation, and public-followup `pr_url`; near-misses derive as `doc` links, never `pr`.
 - `src/derive.ts` - worker `blocked` / `ready` / active `held` and public delivery readiness are derived in the CLI from `list` + the dep graph + hold date gates, never Store methods, so every backend gets them for free.
-- `src/backends/markdown*.ts` — the only P1 backend.
+- `src/backends/markdown*.ts` — the default backend. `markdown.ts` also exports helpers that kata reuses.
+- `src/backends/kata.ts` — runs the `kata` CLI with `--json`. See "Kata backend invariants" below.
 - `src/public-followup.ts` - authoritative versioned schema, strict privacy-safe validation, canonical encoding, immutable-field checks, relation/event readiness, and terminal-state invariants for `kind=public-followup`; `src/commands/public-followup.ts` owns its dedicated CLI state machine.
 - `src/commands/*` — one file per verb group; `src/view.ts` owns the read-side TOON projection; `src/confirm.ts` owns the write-side output (the `ok:` confirmation line, the `--json` payload, and `renderMutation`, which assembles both).
 - Shared helpers copied from the family: `args.ts`, `body.ts`, `format.ts`, `fields.ts`, `toon.ts`, `suggestions.ts`, `skill.ts` (minimal CLI-deferring stub generator).
@@ -40,6 +41,19 @@ The CLI layer never knows which backend is active — it only talks to the `Stor
   Corruption-safety is guaranteed independently by atomic temp-file + rename writes, and a hand-edit landing between read and write is detected and refused.
   Reads do not lock.
 
+## Kata backend invariants
+
+README "The kata backend" has the user-visible behavior; these are the rules behind it.
+
+- **Native gates are read-only holds.** They make `ready` agree with kata; never write one back as a tasks-axi hold.
+  Schedule verdicts come from `kata ready`, which knows every time zone rule; never calculate them here.
+- **`done` validates links, then closes, then writes** links and the note, and leaves `tasks_axi.state` alone.
+- **`hold_reason` is written last.** It alone decides whether a hold exists, so a hold or unhold that fails partway can be retried.
+- **Every mutation reads and writes inside one `mutate` call**, which holds `<tmpdir>/tasks-axi-kata.lock` and waits up to 30 seconds for it.
+  The lock serializes tasks-axi processes on one machine and temp directory, across all projects; it cannot see edits made directly in kata.
+- **Invalid metadata fails closed** with an error naming the issue, never a default.
+- CI has no kata: `test/backends/kata.test.ts` injects a fake runner. Try changes against real kata only with a temporary `KATA_HOME` and with `KATA_SERVER` and `KATA_AUTH_TOKEN` unset.
+
 ## Conventions
 
 - **Ids are caller-supplied join keys (D6)** validated by `ID_RE` (slug-shaped); `add --mint [--prefix]` generates a `slug-xx` id.
@@ -48,7 +62,9 @@ The CLI layer never knows which backend is active — it only talks to the `Stor
 - **`done` on an already-Done task** stays idempotent but backfills supplied `--pr`, `--report`, and non-duplicate `--note` metadata without replacing the original closed date.
 - **Dependency mutations validate targets.** `add --blocked-by` and `block --by` reject missing blockers and self-blocks. Parsed dangling blockers are still treated as resolved for legacy hand-edited files.
 - **Blocking tasks are protected.** `rm` and single-id `mv` reject a task that still blocks active dependents; unblock or complete the dependents first.
-- **`mv` is a multi-id atomic cross-file move.** `mv <id> [<id>...] --to <path>` moves a whole connected set in one transaction (`MarkdownStore.moveManyTo` under a two-file `withLocks`): all land or none do, no intermediate on-disk state that loses a link. Intra-set `blocked-by` edges (reason strings included) survive because both endpoints travel together; `requireNoSplitDeps` refuses and names any edge whose blocker/dependent would be stranded across the two files. Single-id `mv` is just N=1 (`moveTo` delegates to `moveManyTo`), so its byte output is unchanged. Moved items are re-rendered canonically, so trailing blank separators before the next item/section are dropped (a move-then-move-back is byte-exact only when the source had no such trailing blank).
+- **The destination flag picks `mv`'s target store.** `--to` always writes markdown. `--to-root <dir>` uses that directory's configuration, resolved with an empty environment so `TASKS_AXI_*` affects only the source.
+- **`mv` with kata on either side copies, then removes.** `copyTasks` creates every copy, blockers first, then removes the originals, dependents first, each only if it still matches what was copied. If a step fails before any original is gone, it removes the copies, except any edited since; after that, it keeps them.
+- **`mv` between markdown files is atomic.** `mv <id> [<id>...]` moves a whole connected set in one transaction (`MarkdownStore.moveManyTo` under a two-file `withLocks`): all land or none do, no intermediate on-disk state that loses a link. Intra-set `blocked-by` edges (reason strings included) survive because both endpoints travel together; `requireNoSplitDeps` refuses and names any edge whose blocker/dependent would be stranded across the two files. Single-id `mv` is just N=1 (`moveTo` delegates to `moveManyTo`), so its byte output is unchanged. Moved items are re-rendered canonically, so trailing blank separators before the next item/section are dropped (a move-then-move-back is byte-exact only when the source had no such trailing blank).
 - **Structured holds gate readiness.** `hold <id> --reason "<text>" [--until YYYY-MM-DD] [--kind captain|external|load|parked|future]` writes canonical hold tags; `unhold <id>` clears them.
   Hold reasons are single-line tag values without parentheses because parentheses delimit managed tags.
   Active holds keep queued tasks out of `ready`, while `ready --include-held` emits a separate `held` group.

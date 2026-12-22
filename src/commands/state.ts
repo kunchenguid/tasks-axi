@@ -1,6 +1,12 @@
+import { isDeepStrictEqual } from "node:util";
 import { isAbsolute, resolve } from "node:path";
 import { existsSync, statSync } from "node:fs";
-import { MarkdownStore } from "../backends/markdown.js";
+import {
+  doneMetadataPatch,
+  MarkdownStore,
+  requireNoSplitDeps,
+  taskToInput,
+} from "../backends/markdown.js";
 import {
   parseNonNegativeIntegerFlag,
   requireNoUnknownFlags,
@@ -12,14 +18,15 @@ import {
   takeFlag,
 } from "../args.js";
 import { renderMutation, stateLabel, taskToJson } from "../confirm.js";
-import { requireCtx, type TasksContext } from "../context.js";
+import { resolveConfig } from "../config.js";
+import { createStore, requireCtx, type TasksContext } from "../context.js";
 import {
   blockedIds,
   heldTasks,
   readyPublicFollowups,
   readyTasks,
 } from "../derive.js";
-import { AxiError, notFound } from "../errors.js";
+import { AxiError, notFound, partialMoveError } from "../errors.js";
 import { formatCountLine } from "../format.js";
 import { validateDependencyId } from "../id.js";
 import type {
@@ -27,15 +34,9 @@ import type {
   Hold,
   HoldKind,
   Task,
-  TaskInput,
-  TaskLink,
-  TaskPatch,
 } from "../model.js";
 import { HOLD_KINDS } from "../model.js";
-import {
-  PUBLIC_FOLLOWUP_KIND,
-  clonePublicFollowup,
-} from "../public-followup.js";
+import { PUBLIC_FOLLOWUP_KIND } from "../public-followup.js";
 import type { Store } from "../store.js";
 import { getSuggestions } from "../suggestions.js";
 import { renderHelp, renderOutput } from "../toon.js";
@@ -100,8 +101,21 @@ Public-followup obligations are never dispatchable and appear only in the separa
 ready_public_followups group; use tasks-axi public-followup ready for their full payloads.
 Held work is excluded by default; --include-held shows it in a separate held group.`;
 
-export const MV_HELP = `usage: tasks-axi mv <id> [<id>...] --to <path-or-dir>
-Move one or more tasks to another backlog file in a single atomic transaction.
+export const MV_HELP = `usage: tasks-axi mv <id> [<id>...] (--to <path-or-dir> | --to-root <dir>)
+Move one or more tasks to a markdown backlog (--to), or to the store an existing
+directory is configured to use (--to-root).
+Between markdown files the move is atomic. With kata on either side, every task is
+copied before any original is removed.
+Moving out of kata does not copy comments (including bodies saved by
+update --archive-body), labels or parent links. Comments stay on the soft-deleted
+issue. Do not kata restore it while the task exists elsewhere: that makes a second
+copy, and if the task has moved back to the same project, the duplicate id stops
+every command.
+To move into a kata home, use --to-root; --to always writes markdown.
+mv does not remove an original that was edited during the move, but it can miss a
+direct kata edit, which ignores the tasks-axi lock.
+If creating a copy in kata fails, kata may have made it anyway, so check the
+destination for every id before running mv again.
 Pass a whole connected set (a blocker and its dependents) to move it together;
 their blocked-by links and reason strings are preserved byte-exact.
 Duplicate ids are ignored after their first occurrence.
@@ -263,20 +277,6 @@ async function pruneDone(
     archive: true,
   });
   return result.archived;
-}
-
-function doneMetadataPatch(
-  pr: string | undefined,
-  report: string | undefined,
-  note: string | undefined,
-): TaskPatch {
-  const patch: TaskPatch = {};
-  const addLinks: TaskLink[] = [];
-  if (pr !== undefined) addLinks.push({ kind: "pr", url: pr });
-  if (report !== undefined) addLinks.push({ kind: "report", url: report });
-  if (addLinks.length > 0) patch.addLinks = addLinks;
-  if (note !== undefined) patch.addBodyLines = [note];
-  return patch;
 }
 
 export async function reopenCommand(
@@ -654,28 +654,6 @@ function resolveBacklogTarget(to: string): string {
   return base;
 }
 
-function taskToInput(task: Task): TaskInput {
-  const input: TaskInput = {
-    id: task.id,
-    title: task.title,
-    state: task.state,
-    deps: task.deps.map((dep) => ({ ...dep })),
-    links: task.links.map((link) => ({ ...link })),
-  };
-  if (task.kind) input.kind = task.kind;
-  if (task.repo) input.repo = task.repo;
-  if (task.body) input.body = task.body;
-  if (task.hold) input.hold = { ...task.hold };
-  if (task.priority !== undefined) input.priority = task.priority;
-  input.created = task.created ?? null;
-  if (task.closed) input.closed = task.closed;
-  if (task.public_followup) {
-    input.public_followup = clonePublicFollowup(task.public_followup);
-  }
-  if (task.meta) input.meta = { ...task.meta };
-  return input;
-}
-
 export async function mvCommand(
   rawArgs: string[],
   context?: TasksContext,
@@ -685,10 +663,26 @@ export async function mvCommand(
 
   const json = takeBoolFlag(args, "--json");
   const to = requireNonEmptySingleLineFlagValue("--to", takeFlag(args, "--to"));
-  if (to === undefined) {
-    throw new AxiError("--to <path-or-dir> is required", "VALIDATION_ERROR", [
-      "Name the destination backlog, e.g. `--to ../other/data/backlog.md`",
-    ]);
+  const root = requireNonEmptySingleLineFlagValue(
+    "--to-root",
+    takeFlag(args, "--to-root"),
+  );
+  if (root !== undefined && to !== undefined)
+    throw new AxiError(
+      "--to and --to-root cannot be used together",
+      "VALIDATION_ERROR",
+      [
+        "No tasks were moved; use --to for a markdown backlog or --to-root for a directory's configured store",
+      ],
+    );
+  if (to === undefined && root === undefined) {
+    throw new AxiError(
+      "--to <path-or-dir> or --to-root <dir> is required",
+      "VALIDATION_ERROR",
+      [
+        "No tasks were moved; name the destination, e.g. `--to ../other/data/backlog.md` or `--to-root ../other`",
+      ],
+    );
   }
   requireNoUnknownFlags(args);
   const positionals = args.filter((arg) => !arg.startsWith("-"));
@@ -699,43 +693,43 @@ export async function mvCommand(
   }
   const ids = [...new Set(positionals.map((p) => requireId(p, "id")))];
 
-  const targetPath = resolveBacklogTarget(to);
-  if (resolve(targetPath) === resolve(config.path)) {
+  if (root && (!existsSync(root) || !statSync(root).isDirectory()))
     throw new AxiError(
-      "--to resolves to the current backlog",
+      `--to-root is not an existing directory: ${root}`,
       "VALIDATION_ERROR",
+      ["No tasks were moved; correct the path or create the directory first"],
     );
-  }
-
-  const tasks: Task[] = [];
-  for (const id of ids) {
-    const task = await store.get(id);
-    if (!task) throw notFound(id, { globals: context?.suggestionGlobals });
-    tasks.push(task);
-  }
-
-  const target = new MarkdownStore({ path: targetPath });
-  for (const id of ids) {
-    if (await target.get(id)) {
-      throw new AxiError(
-        `Task "${id}" already exists in the destination backlog`,
-        "CONFLICT",
-      );
-    }
-  }
-
-  if (store instanceof MarkdownStore) {
-    await store.moveManyTo(ids, target);
-  } else if (ids.length === 1) {
-    await target.create(taskToInput(tasks[0]));
-    await store.remove(ids[0]);
-  } else {
+  const cwd = resolve(root ?? ".");
+  const destination = root ? resolveConfig({ cwd, env: {} }) : undefined;
+  const targetPath = destination
+    ? destination.kata
+      ? cwd
+      : destination.path
+    : resolveBacklogTarget(to!);
+  const target = destination
+    ? createStore(destination, cwd)
+    : new MarkdownStore({ path: targetPath });
+  if (
+    store instanceof MarkdownStore &&
+    target instanceof MarkdownStore &&
+    resolve(targetPath) === resolve(config.path)
+  ) {
     throw new AxiError(
-      "Moving multiple tasks at once requires the markdown backend",
-      "UNSUPPORTED",
+      "The destination is the current backlog",
+      "VALIDATION_ERROR",
+      [
+        "No tasks were moved; name a different destination with `--to` or `--to-root`",
+      ],
     );
   }
 
+  if (store instanceof MarkdownStore && target instanceof MarkdownStore) {
+    for (const id of ids) {
+      if (!(await store.get(id)))
+        throw notFound(id, { globals: context?.suggestionGlobals });
+    }
+    await store.moveManyTo(ids, target);
+  } else await copyTasks(store, target, ids, context?.suggestionGlobals);
   const single = ids.length === 1;
   return renderMutation({
     json,
@@ -746,7 +740,7 @@ export async function mvCommand(
       ok: true,
       action: "mv",
       ...(single ? { id: ids[0] } : { ids }),
-      from: config.path,
+      from: config.kataRoot ?? config.path,
       to: targetPath,
     },
     suggestions: getSuggestions({
@@ -755,4 +749,144 @@ export async function mvCommand(
       globals: context?.suggestionGlobals,
     }),
   });
+}
+
+// Reads the copies back, since a successful create does not prove one was saved.
+async function createCopies(target: Store, tasks: Task[], copies: Task[]) {
+  for (const task of tasks) copies.push(await target.create(taskToInput(task)));
+  const saved = (await target.list({})).items;
+  const missing = tasks.find((task) => !saved.some((t) => t.id === task.id));
+  if (missing)
+    throw new AxiError(
+      `Task "${missing.id}" is missing from the destination after it was copied`,
+      "CONFLICT",
+      ["The source was left as it is; check the destination before retrying"],
+    );
+}
+
+async function copyTasks(
+  source: Store,
+  target: Store,
+  ids: string[],
+  globals: TasksContext["suggestionGlobals"],
+) {
+  const originals = (await source.list({}, ids)).items;
+  const pending = new Map<string, Task>();
+  for (const id of ids) {
+    const task = originals.find((t) => t.id === id);
+    if (!task) throw notFound(id, { globals });
+    pending.set(id, task);
+  }
+  const destination = (await target.list({})).items;
+  for (const id of ids) {
+    if (destination.some((t) => t.id === id))
+      throw new AxiError(
+        `Task "${id}" already exists in the destination backlog`,
+        "CONFLICT",
+        [
+          "No tasks were moved; if both homes use the same kata project, choose another destination. Otherwise an interrupted move may have left this copy, so compare the two before removing either",
+        ],
+      );
+  }
+  requireNoSplitDeps(originals, destination, ids);
+  const caps = target.capabilities();
+  const unsupportedHint =
+    "No tasks were moved; leave this task out, or use --to to move it to a markdown backlog";
+  const ordered: Task[] = [];
+  while (pending.size) {
+    const task = [...pending.values()].find((t) =>
+      t.deps.every((d) => !pending.has(d.id)),
+    );
+    if (!task)
+      throw new AxiError(
+        `Cannot move tasks in or blocked by a dependency cycle: ${[...pending.keys()].join(", ")}`,
+        "VALIDATION_ERROR",
+        [
+          "No tasks were moved; remove a dependency that forms the cycle, then run `mv` again",
+        ],
+      );
+    if (
+      !caps.publicFollowups &&
+      (task.kind === PUBLIC_FOLLOWUP_KIND || task.public_followup)
+    )
+      throw new AxiError(
+        `Cannot move "${task.id}": the ${caps.backend} backend does not support public follow-ups`,
+        "UNSUPPORTED",
+        [unsupportedHint],
+      );
+    if (caps.backend === "kata") {
+      if (task.state === "done")
+        throw new AxiError(
+          `Cannot move "${task.id}": the kata backend does not accept Done tasks`,
+          "UNSUPPORTED",
+          [unsupportedHint],
+        );
+      const edge = task.deps.find((d) => d.type !== "blocked-by");
+      if (edge)
+        throw new AxiError(
+          `Cannot move "${task.id}": the kata backend does not support its ${edge.type} dependency on "${edge.id}"`,
+          "UNSUPPORTED",
+          [unsupportedHint],
+        );
+    }
+    ordered.push(task);
+    pending.delete(task.id);
+  }
+
+  // Destination copies of the tasks now in both stores, blockers first.
+  const copies: Task[] = [];
+  const remainingIds = () => copies.map((task) => task.id).join(", ");
+  let removing: string | undefined;
+  try {
+    await createCopies(target, ordered, copies);
+    const current = (await source.list({}, ids)).items;
+    for (const task of ordered) {
+      const original = current.find((t) => t.id === task.id);
+      if (!isDeepStrictEqual(task, original))
+        throw new AxiError(
+          `Task "${task.id}" was changed or removed in the source during the move`,
+          "CONFLICT",
+          [
+            "The copies were removed from the destination and the source was left as it is; check it, then run `mv` again",
+          ],
+        );
+    }
+    while (copies.length) {
+      const original = ordered[copies.length - 1];
+      removing = original.id;
+      await source.remove(removing, original);
+      copies.pop();
+    }
+  } catch (error) {
+    if (
+      removing &&
+      (copies.length < ordered.length ||
+        !(await source.get(removing).catch(() => null)))
+    )
+      throw new AxiError(
+        `Move partially completed; every task is in the destination, but these may still be in the source: ${remainingIds()}`,
+        "CONFLICT",
+        [
+          "Compare any still in the source with their copies and carry newer edits to the destination. Then remove the originals with `tasks-axi rm`, last listed first; do not run `mv` again",
+          `Source removal failed: ${String(error)}`,
+        ],
+      );
+    const failed = removing ? undefined : ordered[copies.length];
+    let rollbackError: unknown;
+    for (let i = copies.length - 1; i >= 0; i--) {
+      try {
+        await target.remove(copies[i].id, copies[i]);
+        copies.splice(i, 1);
+      } catch (failure) {
+        rollbackError ??= failure;
+      }
+    }
+    if (copies.length) {
+      if (failed) copies.push(failed);
+      throw partialMoveError(remainingIds(), error, rollbackError);
+    }
+    if (failed && error instanceof Error)
+      error.message = `Task "${failed.id}" may exist in the destination. No tasks were moved. ${error.message}`;
+    throw error;
+  }
 }

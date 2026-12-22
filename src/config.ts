@@ -11,12 +11,18 @@ import { AxiError } from "./errors.js";
  *   --backend / --file flag > TASKS_AXI_* env > project .tasks.toml >
  *   ~/.tasks-axi/config.toml > defaults (markdown, first existing
  *   backlog.md/data/backlog.md, otherwise backlog.md).
- *
- * P1 ships only the markdown backend; the Store seam keeps sqlite/remote
- * additions invisible to the CLI layer.
  */
 
+/** An unset `project` or `workspace` leaves kata to use the current directory's project. */
+export interface KataConfig {
+  bin: string;
+  project?: string;
+  workspace?: string;
+}
+
 export interface ResolvedConfig {
+  kata?: KataConfig;
+  kataRoot?: string;
   backend: string;
   /** Markdown backlog path (resolved to an absolute path). */
   path: string;
@@ -34,6 +40,7 @@ export interface ConfigOverrides {
 }
 
 interface TomlConfig {
+  kata?: Partial<KataConfig>;
   backend?: string;
   markdown?: {
     path?: string;
@@ -44,11 +51,12 @@ interface TomlConfig {
 
 const DEFAULT_KEEP = 10;
 const PATH_CANDIDATES = ["backlog.md", "data/backlog.md"];
-type ConfigTable = "root" | "markdown" | "unsupported";
+type ConfigTable = "root" | "kata" | "markdown" | "unsupported";
 
 /**
  * Minimal TOML reader for the tiny config surface we need: a top-level
- * `backend` key and a `[markdown]` table with `path` / `archive` / `done_keep`.
+ * `backend` key, a `[markdown]` table with `path` / `archive` / `done_keep`, and
+ * a `[kata]` table with `bin` / `project` / `workspace`.
  * `archive` points at the file that receives pruned tasks.
  * Intentionally not a general TOML parser.
  */
@@ -62,7 +70,8 @@ export function parseConfigToml(src: string): TomlConfig {
 
     const section = line.match(/^\[([^\]]+)\]$/);
     if (section) {
-      table = section[1].trim() === "markdown" ? "markdown" : "unsupported";
+      const name = section[1].trim();
+      table = name === "markdown" || name === "kata" ? name : "unsupported";
       continue;
     }
 
@@ -83,6 +92,11 @@ export function parseConfigToml(src: string): TomlConfig {
 
     if (table === "root") {
       config.backend = requireTomlString(value, source);
+      continue;
+    }
+    if (table === "kata") {
+      config.kata ??= {};
+      config.kata[key as keyof KataConfig] = requireTomlString(value, source);
       continue;
     }
     config.markdown ??= {};
@@ -125,6 +139,8 @@ function configKeySource(
   table: ConfigTable,
   key: string,
 ): string | undefined {
+  if (table === "kata" && ["bin", "project", "workspace"].includes(key))
+    return `kata.${key}`;
   if (table === "root" && key === "backend") return "backend";
   if (
     table === "markdown" &&
@@ -183,7 +199,7 @@ function validatePathValue(
   if (value === undefined) return undefined;
   if (value.trim() === "") {
     throw new AxiError(`${source} must not be empty`, "VALIDATION_ERROR", [
-      "Set it to a backlog path or remove the empty override",
+      "Provide a non-empty value or remove the empty override",
     ]);
   }
   return value;
@@ -241,6 +257,12 @@ export function resolveConfig(overrides: ConfigOverrides = {}): ResolvedConfig {
   );
 
   const config: ResolvedConfig = { backend, path, doneKeep };
+  if (backend === "kata") {
+    config.kataRoot = cwd;
+    config.kata = { bin: "kata", ...homeToml.kata, ...projectToml.kata };
+    for (const [key, value] of Object.entries(config.kata))
+      validatePathValue(value, `kata.${key}`);
+  }
   if (archive) {
     config.archivePath = isAbsolute(archive) ? archive : resolve(cwd, archive);
   }

@@ -1119,7 +1119,7 @@ export function normalizePublicFollowup(
   return normalized;
 }
 
-function sortCanonical(value: unknown): unknown {
+export function sortCanonical(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(sortCanonical);
   if (value !== null && typeof value === "object") {
     return Object.fromEntries(

@@ -61,10 +61,13 @@ export interface Store {
   get(id: string): Promise<Task | null>;
   /** Apply a patch and report which fields actually changed. */
   update(id: string, patch: TaskPatch): Promise<TaskUpdateResult>;
-  remove(id: string): Promise<Task>;
+  remove(id: string, expected?: Task): Promise<Task>;
 
   // query
-  list(query: TaskQuery): Promise<{ items: Task[]; total: number }>;
+  list(
+    query: TaskQuery,
+    movingIds?: readonly string[],
+  ): Promise<{ items: Task[]; total: number }>;
 
   // state + dependencies
   transition(id: string, to: State, opts?: TransitionOpts): Promise<Task>;

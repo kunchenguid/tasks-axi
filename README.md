@@ -10,7 +10,7 @@
 Task and backlog manager for agents — designed with [AXI](https://github.com/kunchenguid/axi) (Agent eXperience Interface).
 
 tasks-axi makes a tiny structured change to a human-readable backlog at near-zero output-token cost.
-It edits a hand-editable `backlog.md` in place with a byte-exact round-trip, so the markdown stays the source of truth while long task bodies never bloat a `list`.
+By default it edits a hand-editable `backlog.md` in place with a byte-exact round-trip, so the markdown stays the source of truth while long task bodies never bloat a `list`.
 It borrows the dependency-graph and ready-query model from [beads](https://github.com/gastownhall/beads), adds structured dispatch holds, and keeps the house style from its `*-axi` siblings - token-efficient TOON output, contextual next-step suggestions, idempotent mutations, and structured errors.
 
 ## Why
@@ -199,7 +199,8 @@ Targeted task mutations re-render only the affected task; every other line, incl
 An item's body includes every following indented or blank line, so multi-paragraph notes and indented Markdown content move intact with the task.
 Trailing separator blanks remain with the item's raw source for byte-exact preservation without becoming part of its structured body.
 Maintenance commands are explicit exceptions: `render` normalizes every recognized task, `prune` trims the chosen section into the archive, and `mv` writes both source and destination backlogs.
-`mv <id> [<id>...] --to <path-or-dir>` moves one or more tasks as one atomic cross-file transaction.
+`mv <id> [<id>...] --to <path-or-dir>` moves tasks to a markdown backlog; between two markdown files, the move is atomic.
+`mv <id> [<id>...] --to-root <dir>` moves them to the store that an existing directory is configured to use; `--backend`, `--file`, and `TASKS_AXI_*` affect only the source.
 To move a dependency-connected set, include every linked blocker and active dependent in the same command, unless the other endpoint already exists in the destination backlog.
 The command refuses a move that would strand a dependency across the two files, while preserving intra-set `blocked-by` links and their reason strings.
 Moved tasks are re-rendered canonically, so their multi-paragraph bodies remain intact but a trailing blank separator before the next item or section is dropped.
@@ -229,6 +230,31 @@ Do not bulk-rewrite live backlogs just to chase these tags; migrate only when to
 `add --blocked-by` and `block --by` require the referenced task to exist, and `rm` refuses to remove a task that still blocks active work.
 Single-task `mv` has the same protection; use multi-task `mv` to move its active dependents with it.
 
+## The kata backend
+
+With `backend = "kata"`, the same commands manage the issues of one local [Kata](https://katatracker.com) project instead of a `backlog.md`.
+It runs the `kata` CLI (tested with v0.27.0), so install kata and create the project with `kata init` first.
+Existing `backlog.md` tasks are not imported.
+
+- **Every issue in the project is a task**, including ones filed directly in kata; any closed issue is Done.
+  A task created by tasks-axi keeps the id you gave it; any other issue uses its kata short id, such as `x7k2`.
+- **`done` closes the issue as done**, with the PR as evidence, or without `--pr` an `external` note that claims no test or review.
+  If kata refuses to close the issue, for example because it has open subtasks, or `--pr` or `--report` is invalid, nothing changes.
+  `kata reopen` returns a finished task to its earlier state, while `tasks-axi reopen` always returns it to Queued.
+- **`ready` also follows kata's own blockers and dates.** A task with an open blocker in another kata project, marked `someday`, or not yet released by its kata schedule shows as held; change that in kata, because `unhold` refuses to.
+- **`rm` soft-deletes the issue**, which `kata restore` undoes. It also refuses a task that blocks an open issue in another kata project.
+- **`update --archive-body`** saves the replaced body as a kata comment.
+- **`mv` to or from kata copies every task, then removes the originals.** If a step fails and no original has been removed, `mv` removes the copies and names any it could not remove. If one has, or `mv` cannot tell, it keeps the copies and lists the ids that may still be in the source.
+  It refuses dependency cycles and, when moving into kata, Done tasks, public follow-ups, and dependencies other than `blocked-by`.
+  When moving out of kata, it also refuses open tasks held by kata (someday, scheduled, or blocked by another project) and tasks that block an open issue in another project.
+  If an open task has both an open blocker and a kata schedule, `mv` cannot tell whether the date has passed and refuses the move even if it has. Clear the schedule with `kata schedule <ref> -` to move the set.
+  Moving out of kata does not copy comments (including bodies saved by `update --archive-body`), labels or parent links. Comments stay on the soft-deleted issue. Do not `kata restore` it while the task exists elsewhere: that makes a second copy, and if the task has moved back to the same project, the duplicate id stops every command.
+  To move into a kata home, use `--to-root`; `--to` always writes markdown.
+  `mv` does not remove an original that was edited during the move, but it can miss a direct `kata edit`, which ignores the tasks-axi lock.
+  If creating a copy in kata fails, kata may have made it anyway, so check the destination for every id before running `mv` again.
+- **`prune`, `render`, and `public-followup`** fail with `UNSUPPORTED`, and `done` never prunes.
+- **Bad `tasks_axi.*` metadata stops every command.** If two issues share a task id, or `tasks_axi.id`, `tasks_axi.state`, `tasks_axi.data` (including a `public-followup` kind), or a hold's `tasks_axi.hold_until` is invalid, the error names the issue; fix it with `kata meta set`.
+
 ## Configuration
 
 Backend and path are resolved in this order: `--backend` / `--file` flags passed after the command, then `TASKS_AXI_BACKEND` / `TASKS_AXI_FILE` env, then a project `.tasks.toml`, then `~/.tasks-axi/config.toml`, then the defaults.
@@ -244,16 +270,30 @@ archive = "data/done-archive.md"
 done_keep = 10
 ```
 
+```toml
+# or, to use kata
+backend = "kata"
+
+[kata]
+project = "my-project"
+```
+
 `archive` is optional; when omitted, pruned tasks are appended to `done-archive.md` next to the active backlog.
 Body replacements with `--archive-body` append superseded bodies to `note-archive.md` next to the active backlog.
 
+Every `[kata]` key is optional, and a project `.tasks.toml` overrides `~/.tasks-axi/config.toml` key by key.
+`bin` is the kata executable (default `kata`), `project` is the kata project name, and `workspace` is a directory whose `.kata.toml` names the project.
+Without `project` or `workspace`, kata uses the project bound to the current directory.
+The kata backend does not use `--file`, `TASKS_AXI_FILE`, or the `[markdown]` table, but invalid values there, such as an empty `TASKS_AXI_FILE`, are still rejected.
+
 ## Backends
 
-P1 ships the **markdown** backend only, behind a narrow `Store` interface so additional backends slot in without touching the CLI layer.
+tasks-axi ships the **markdown** (default) and **kata** backends behind a narrow `Store` interface so additional backends slot in without touching the CLI layer.
 
 | Backend                | Status  |
 | ---------------------- | ------- |
 | markdown               | shipped |
+| kata                   | shipped |
 | sqlite                 | planned |
 | github / jira / linear | planned |
 

@@ -17,6 +17,23 @@ type MarkdownInternals = {
 
 describe("MarkdownStore", () => {
   describe("create / get / list", () => {
+    it("leaves the file intact when a body contains reserved metadata", async () => {
+      const b = makeBacklog();
+      try {
+        const before = b.read();
+        await expect(
+          b.store.create({
+            id: "example",
+            title: "Document the marker",
+            body: "Explain tasks-axi:public-followup here",
+          }),
+        ).rejects.toThrow(/public-followup/);
+        expect(b.read()).toBe(before);
+      } finally {
+        b.cleanup();
+      }
+    });
+
     it("creates a queued task and reads it back", async () => {
       const b = makeBacklog();
       try {

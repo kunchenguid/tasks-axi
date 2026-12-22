@@ -45,3 +45,27 @@ export function unsupported(capability: string, backend: string): AxiError {
     "UNSUPPORTED",
   );
 }
+
+export function partialMoveError(
+  id: string,
+  originalError: unknown,
+  rollbackError: unknown,
+): AxiError {
+  const originalMessage =
+    originalError instanceof Error
+      ? originalError.message
+      : String(originalError);
+  const rollbackMessage =
+    rollbackError instanceof Error
+      ? rollbackError.message
+      : String(rollbackError);
+  return new AxiError(
+    `Move failed and could not be undone; still in the source, and possibly also in the destination: ${id}`,
+    "CONFLICT",
+    [
+      "Compare any copies in the destination with their originals and carry newer edits back to the source. Then remove the copies with `tasks-axi rm`, dependents first, and run `mv` again",
+      `Move failed: ${originalMessage}`,
+      `Removing the copies failed: ${rollbackMessage}`,
+    ],
+  );
+}

@@ -1,10 +1,20 @@
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { fixture, issue } from "../backends/kata-fixture.js";
+import { resolveTasksContext } from "../../src/context.js";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi, onTestFinished } from "vitest";
 import {
   blockCommand,
   doneCommand,
   holdCommand,
+  MV_HELP,
   mvCommand,
   readyCommand,
   reopenCommand,
@@ -14,6 +24,8 @@ import {
 } from "../../src/commands/state.js";
 import { listCommand } from "../../src/commands/crud.js";
 import { makeBacklog } from "../helpers.js";
+
+vi.mock("node:child_process", () => ({ spawnSync: vi.fn() }));
 
 describe("state commands", () => {
   it("rejects malformed primary ids before store lookup", async () => {
@@ -823,6 +835,347 @@ describe("state commands", () => {
   });
 
   describe("mv", () => {
+    function homes() {
+      const source = makeBacklog();
+      onTestFinished(source.cleanup);
+      const projects = new Map<string, ReturnType<typeof fixture>>();
+      const spawn = vi.mocked(spawnSync);
+      spawn.mockImplementation(((
+        bin: string,
+        args: string[],
+        opts: { cwd: string; input?: string },
+      ) =>
+        projects
+          .get(opts.cwd)!
+          .runner(bin, args, opts.input)) as typeof spawnSync);
+      onTestFinished(() => {
+        spawn.mockReset();
+      });
+      function home(name: string, kata = fixture()) {
+        const root = join(source.dir, name);
+        mkdirSync(root);
+        writeFileSync(
+          join(root, ".tasks.toml"),
+          'backend = "kata"\n[kata]\nbin = "wrapper"\nproject = "fm"\nworkspace = "local"',
+        );
+        projects.set(root, kata);
+        return { root, kata, ctx: resolveTasksContext({ cwd: root, env: {} }) };
+      }
+      return { source, home };
+    }
+
+    it("keeps every original when the destination loses the first copy", async () => {
+      const { source, home } = homes();
+      const { root, kata } = home("mate");
+      const runner = kata.runner;
+      kata.runner = (...args) => {
+        const result = runner(...args);
+        if (args[1][5] === "create" && kata.issues.length === 2)
+          kata.issues.shift();
+        return result;
+      };
+      await source.store.create({ id: "first", title: "Begin" });
+      await source.store.create({ id: "second", title: "Finish" });
+      const before = source.read();
+      await expect(
+        mvCommand(["first", "second", "--to-root", root], source.ctx),
+      ).rejects.toThrow(/first/);
+      expect(source.read()).toBe(before);
+    });
+
+    it("round-trips linked tasks through two Kata homes and an explicit markdown path", async () => {
+      const { source, home } = homes();
+      const a = home("a"),
+        b = home("b");
+      vi.stubEnv("TASKS_AXI_BACKEND", "markdown");
+      vi.stubEnv("TASKS_AXI_FILE", source.path);
+      onTestFinished(() => {
+        vi.unstubAllEnvs();
+      });
+      const from = resolveTasksContext({
+        cwd: source.dir,
+        backend: "markdown",
+        file: source.path,
+      });
+      const hold = {
+        reason: "wait",
+        kind: "captain" as const,
+        until: "2030-02-03",
+      };
+      const deps = [
+        { type: "blocked-by" as const, id: "first", reason: "needs approval" },
+      ];
+      await source.store.create({
+        id: "first",
+        title: "Begin",
+        state: "in_flight",
+        created: "2020-01-01",
+        priority: 2,
+      });
+      await source.store.create({ id: "second", title: "Finish", deps, hold });
+      const ids = ["second", "first"];
+      await expect(
+        mvCommand(["first", "--to-root", a.root], source.ctx),
+      ).rejects.toThrow("still blocking");
+      expect(a.kata.writes).toEqual([]);
+      await mvCommand([...ids, "--to-root", a.root], from);
+      expect(existsSync(join(a.root, "data/backlog.md"))).toBe(false);
+      expect(await source.store.get("first")).toBeNull();
+      expect((await a.ctx.store.get("second"))?.priority).toBeUndefined();
+      await a.ctx.store.update("second", { title: "Finish later" });
+      const same = home("same", a.kata);
+      await expect(
+        mvCommand([...ids, "--to-root", same.root], a.ctx),
+      ).rejects.toThrow("already exists");
+      const moved = await mvCommand(
+        [...ids, "--to-root", b.root, "--json"],
+        a.ctx,
+      );
+      expect(JSON.parse(moved)).toMatchObject({
+        ids,
+        from: a.root,
+        to: b.root,
+      });
+      expect(a.kata.issues).toHaveLength(0);
+      await mvCommand([...ids, "--to", source.path], b.ctx);
+      expect(b.kata.issues).toHaveLength(0);
+      expect(await source.store.get("first")).toMatchObject({
+        state: "in_flight",
+        priority: 2,
+        created: "2020-01-01",
+      });
+      expect(await source.store.get("second")).toMatchObject({
+        deps,
+        hold,
+        title: "Finish later",
+      });
+    });
+
+    it("validates the destination and the entire set before copying", async () => {
+      const { source, home } = homes();
+      const { root, kata } = home("mate");
+      const move = (...args: string[]) =>
+        mvCommand(["cert-cleanup", ...args, "--to-root", root], source.ctx);
+      await expect(move("--to", source.path)).rejects.toThrow("together");
+      await expect(
+        mvCommand(
+          ["cert-cleanup", "--to-root", join(root, "missing")],
+          source.ctx,
+        ),
+      ).rejects.toThrow("existing directory");
+      await expect(move("design-scout-d4")).rejects.toThrow("Done");
+      const task = (await source.store.get("release-validation"))!;
+      const first = (await source.store.get("cert-cleanup"))!;
+      const list = vi.spyOn(source.store, "list");
+      for (const [patch, message] of [
+        [{ kind: "public-followup" }, "public follow-up"],
+        [{ deps: [{ type: "parent", id: "cert-cleanup" }] }, "parent"],
+        [{ deps: [{ type: "blocked-by", id: first.id }] }, "cycle"],
+      ] as const) {
+        list.mockResolvedValueOnce({
+          items: [
+            message === "cycle"
+              ? { ...first, deps: [{ type: "blocked-by", id: task.id }] }
+              : first,
+            { ...task, ...patch } as typeof task,
+          ],
+          total: 2,
+        });
+        await expect(move(task.id)).rejects.toThrow(message);
+      }
+      expect(kata.writes).toEqual([]);
+    });
+
+    it("rolls back copies if an original changed before deletion", async () => {
+      const { source, home } = homes();
+      const { root, kata } = home("mate");
+      const list = source.store.list.bind(source.store);
+      vi.spyOn(source.store, "list")
+        .mockImplementationOnce(list)
+        .mockImplementationOnce(async () => {
+          await source.store.update("cert-cleanup", { title: "Edited" });
+          return list({});
+        });
+      await expect(
+        mvCommand(
+          ["cert-cleanup", "release-validation", "--to-root", root],
+          source.ctx,
+        ),
+      ).rejects.toThrow("changed");
+      expect(kata.issues).toHaveLength(0);
+      expect(await source.store.get("release-validation")).toBeTruthy();
+      expect((await source.store.get("cert-cleanup"))?.title).toBe("Edited");
+    });
+
+    it.each(["markdown", "kata"])(
+      "keeps a late %s edit after a partial move",
+      async (backend) => {
+        const { source, home } = homes();
+        const { ctx } = backend === "kata" ? home("from") : source;
+        const to = home("to");
+        await ctx.store.create({ id: "first", title: "Begin" });
+        await ctx.store.create({
+          id: "second",
+          title: "Finish",
+          deps: [{ type: "blocked-by", id: "first" }],
+        });
+        const remove = ctx.store.remove.bind(ctx.store);
+        vi.spyOn(ctx.store, "remove")
+          .mockImplementationOnce(remove)
+          .mockImplementationOnce(async (id, expected) => {
+            await ctx.store.update(id, { title: "Edited" });
+            return remove(id, expected);
+          });
+        await expect(
+          mvCommand(["first", "second", "--to-root", to.root], ctx),
+        ).rejects.toMatchObject({
+          code: "CONFLICT",
+          message: expect.stringMatching(/still be in the source: first$/),
+          suggestions: expect.arrayContaining([
+            expect.stringContaining("Compare"),
+          ]),
+        });
+        expect((await ctx.store.get("first"))?.title).toBe("Edited");
+        expect(await ctx.store.get("second")).toBeNull();
+        expect(to.kata.issues).toHaveLength(2);
+      },
+    );
+
+    it("keeps an edited copy during rollback", async () => {
+      const { source, home } = homes();
+      const to = home("to");
+      vi.spyOn(source.store, "remove").mockImplementationOnce(async (id) => {
+        await to.ctx.store.update(id, { title: "Edited" });
+        throw Error("interrupted");
+      });
+      await expect(
+        mvCommand(
+          ["cert-cleanup", "release-validation", "--to-root", to.root],
+          source.ctx,
+        ),
+      ).rejects.toMatchObject({
+        message: expect.stringMatching(
+          /could not be undone.*: release-validation$/,
+        ),
+        suggestions: expect.arrayContaining([
+          expect.stringContaining("Compare"),
+        ]),
+      });
+      expect(await to.ctx.store.get("cert-cleanup")).toBeNull();
+      expect((await to.ctx.store.get("release-validation"))?.title).toBe(
+        "Edited",
+      );
+    });
+
+    it("suggests unlinking a finished blocker", async () => {
+      const { home } = homes();
+      const { ctx, kata } = home("from");
+      const blocker = issue("first", "Begin");
+      blocker.status = "closed";
+      const task = issue("second", "Finish");
+      task.blocked_by.push(blocker);
+      kata.issues.push(blocker, task);
+      await expect(
+        mvCommand(["second", "--to-root", home("to").root], ctx),
+      ).rejects.toMatchObject({
+        suggestions: expect.arrayContaining([
+          expect.stringContaining("unblock second --by first"),
+        ]),
+      });
+    });
+
+    it("keeps the copy when a successful delete loses its response", async () => {
+      const { home } = homes();
+      const { ctx, kata } = home("from");
+      const to = home("to");
+      kata.issues.push(issue("abc", "Ship"));
+      const remove = ctx.store.remove.bind(ctx.store);
+      vi.spyOn(ctx.store, "remove").mockImplementationOnce(async (id) => {
+        await remove(id);
+        throw Error("lost response");
+      });
+      await expect(
+        mvCommand(["abc", "--to-root", to.root], ctx),
+      ).rejects.toThrow("may still be in the source: abc");
+      expect(kata.issues).toHaveLength(0);
+      expect(await to.ctx.store.get("abc")).toBeTruthy();
+    });
+
+    it.each(["someday", "scheduled", "other#def"])(
+      "refuses %s before copying anything",
+      async (gate) => {
+        const { home } = homes();
+        const { ctx, kata } = home("from");
+        const to = home("to");
+        const task = issue("abc", "Ship");
+        kata.issues.push(issue("first", "Begin"), task);
+        if (gate === "someday") {
+          task.metadata.someday = true;
+          task.metadata["tasks_axi.hold_reason"] = "wait";
+        } else if (gate === "scheduled") {
+          task.metadata.scheduled_on = "2099-01-01";
+          task.blocked_by.push(kata.issues[0]);
+        } else {
+          task.blocks.push({ uid: "peer", qualified_id: gate, status: "open" });
+        }
+        await expect(
+          mvCommand(["first", "abc", "--to-root", to.root], ctx),
+        ).rejects.toThrow(gate);
+        expect(to.kata.writes).toEqual([]);
+        expect(kata.writes).toEqual([]);
+      },
+    );
+
+    it("explains how to recover archived bodies in move help", () => {
+      expect(MV_HELP).toContain("update --archive-body");
+      expect(MV_HELP).toContain("kata restore");
+      expect(MV_HELP).toContain("--to-root");
+    });
+
+    // Exercise ordinary removal errors as well as concurrent edit conflicts.
+    it.each(["second create", "first delete", "second delete", "rollback"])(
+      "handles failure during %s",
+      async (step) => {
+        const { source, home } = homes();
+        const { root, kata } = home(
+          "mate",
+          fixture(
+            step === "second create"
+              ? "create"
+              : step === "rollback"
+                ? "delete"
+                : undefined,
+            2,
+          ),
+        );
+        const ids = ["cert-cleanup", "release-validation"];
+        if (step !== "second create") {
+          const remove = source.store.remove.bind(source.store);
+          const spy = vi.spyOn(source.store, "remove");
+          if (step === "second delete") spy.mockImplementationOnce(remove);
+          spy.mockRejectedValueOnce(Error("interrupted"));
+        }
+        await expect(
+          mvCommand([...ids, "--to-root", root], source.ctx),
+        ).rejects.toThrow(
+          step === "second delete"
+            ? /still be in the source: cert-cleanup$/
+            : step === "rollback"
+              ? /could not be undone.*: cert-cleanup$/
+              : step === "second create"
+                ? /release-validation.*may exist in the destination.*No tasks were moved.*interrupted/
+                : /interrupted/,
+        );
+        expect(kata.issues).toHaveLength(
+          step === "second delete" ? 2 : step === "rollback" ? 1 : 0,
+        );
+        expect(await source.store.get(ids[0])).toBeTruthy();
+        expect(!!(await source.store.get(ids[1]))).toBe(
+          step !== "second delete",
+        );
+      },
+    );
+
     it("moves a task to another backlog file", async () => {
       const b = makeBacklog();
       const target = makeBacklog(
@@ -1176,6 +1529,9 @@ describe("state commands", () => {
         ).rejects.toMatchObject({
           code: "VALIDATION_ERROR",
           message: expect.stringContaining('its blocker "chain-a"'),
+          suggestions: expect.arrayContaining([
+            expect.stringContaining("unblock chain-b --by chain-a"),
+          ]),
         });
         // Atomic refusal: nothing moved.
         expect(b.read()).toBe(before);
