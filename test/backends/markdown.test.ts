@@ -634,6 +634,29 @@ describe("MarkdownStore", () => {
   });
 
   describe("transition", () => {
+    it("keeps the original filing date through close and reopen", async () => {
+      const b = makeBacklog();
+      try {
+        await b.store.create({
+          id: "dated",
+          title: "Follow up",
+          created: "2026-06-12",
+        });
+        await b.store.transition("dated", "done");
+        expect(await b.store.get("dated")).toMatchObject({
+          created: "2026-06-12",
+          closed: "2026-07-01",
+        });
+
+        await b.store.transition("dated", "queued");
+        const reopened = await b.store.get("dated");
+        expect(reopened?.created).toBe("2026-06-12");
+        expect(reopened?.closed).toBeUndefined();
+      } finally {
+        b.cleanup();
+      }
+    });
+
     const multiParaQueued = [
       "# Backlog",
       "",
