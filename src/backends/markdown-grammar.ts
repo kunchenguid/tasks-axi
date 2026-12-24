@@ -312,7 +312,7 @@ export function buildProse(task: Task): string {
     parts.push(`(kind: ${task.kind})`);
   }
   if (task.priority !== undefined) parts.push(`(priority: ${task.priority})`);
-  if (task.state !== "done" && task.created) {
+  if (task.created) {
     parts.push(`(since ${task.created})`);
   }
   if (task.state === "done" && task.closed) {
